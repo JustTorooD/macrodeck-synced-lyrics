@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+    <!-- Checks the lyrics rules. Run it with "dotnet run" in this folder before packing. -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <Compile Include="..\SpotifyLyrics\Lyrics.cs" />
+        <!-- For LyricsChoices; the file's network code is not called by the checks. -->
+        <Compile Include="..\SpotifyLyrics\LyricsSources.cs" />
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
+    </ItemGroup>
+
+</Project>

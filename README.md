@@ -1,0 +1,83 @@
+# Synced Lyrics for Spotify
+
+A [Macro Deck 3](https://macro-deck.app) widget that shows the synced lyrics of the song playing on Spotify:
+the previous, current and next line, sliding up as the song goes on.
+
+- **Ad-libs** (words in parentheses) appear as a smaller subtitle under their line.
+- **Long lines** shrink to fit instead of being cut off.
+- When nothing is playing, the lyrics **fade into the plugin's own mark** (three lyric lines), and back when music resumes.
+- **Background colour, transparent background and border** are set in the widget's edit panel, like Macro Deck's own widgets.
+  Text switches to white or black, whichever stays readable on the colour you pick.
+- **Reduce motion** in the same panel turns off the sliding, zooming and turning.
+
+Not affiliated with or endorsed by Spotify or Macro Deck.
+
+## Where the lyrics come from
+
+In **Automatic** mode (the default) the widget asks several sources for each song and shows the version most of
+them agree with:
+
+| Source | Notes |
+|---|---|
+| [lrcmux](https://lrcmux.dev): Deezer, KuGou, YouTube Music | Asked once per source, so each answer can be compared. |
+| [LRCLIB](https://lrclib.net) | Community lyrics; copies of one upload count once. |
+| [lrc.red](https://lrc.red) | Matched to the exact recording by its length. |
+| [Unison](https://unison.boidu.dev) | Community lyrics in Apple-style TTML. |
+
+Every answer must be the same song (title and artist), and except for Unison, which gives no length, the same
+length to within a few seconds. When versions disagree, the one whose timing others share wins. If none share it,
+the words decide: for a remix or edit, the original song's lyrics are loaded only to tell which version's words
+belong to this song. You can also pick one source in the widget's **Lyrics source** setting.
+
+## Where the song comes from
+
+Set in the widget's **Song source** setting:
+
+- **Spotify app on this PC** (default): read from the media controls Windows shows for Spotify. Most precise timing.
+- **Spotify account, any device**: follows Spotify on your phone or a speaker too, through Spotify's Web API.
+  Spotify is asked once a second.
+
+### Setting up the Spotify account option
+
+1. At [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), create an app.
+2. Add the Redirect URI `http://127.0.0.1:43219/callback` exactly, and tick **Web API**.
+3. Paste the app's **Client ID** in the widget's settings.
+4. With the settings panel open, press **Connect Spotify** from the Macro Deck app on the same PC, and allow access
+   in the browser.
+
+The login uses PKCE, so no client secret is needed. The plugin only asks to read what is playing, and keeps a
+refresh token in its own Macro Deck storage. **Disconnect** deletes it.
+
+## Install
+
+1. Download the `.macroDeckPlugin` file from [Releases](../../releases), or build it yourself (below).
+2. Double-click it, or use **Integrations → Install from file** in Macro Deck. It is not signed, so Macro Deck asks
+   you to confirm.
+3. Add the **Synced Lyrics for Spotify** widget and make it at least **2 columns wide**.
+
+Requires Macro Deck 3.0.5 or later and the .NET 10 runtime (Windows).
+
+## Privacy
+
+For each song, its title, artist, album and length are sent to lrcmux.dev, lrclib.net, lrc.red and
+unison.boidu.dev. Nothing about you or your account is sent to them. With the Spotify account option, the plugin
+talks to Spotify with your login, only to read what is playing.
+
+## Build
+
+With the [.NET 10 SDK](https://dotnet.microsoft.com/download) and the Macro Deck plugin CLI
+(`dotnet tool install --global MacroDeck.Plugin.Cli --prerelease`):
+
+```powershell
+dotnet run --project SpotifyLyrics.Tests
+```
+
+```powershell
+cd SpotifyLyrics; macrodeck-plugin build --output dist
+```
+
+The package lands in `SpotifyLyrics/dist`. Design choices and their reasons are in [DESIGN.md](DESIGN.md).
+
+## License
+
+[MIT](LICENSE)
