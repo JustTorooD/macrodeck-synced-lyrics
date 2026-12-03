@@ -1,5 +1,12 @@
 # Synced Lyrics for Spotify
 
+<a href="https://macro-deck.app/store/com.justtorood.synced-lyrics">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://assets.macro-deck.app/branding/Open%20in%20the%20Macro%20Deck%20Store%20Badge%20Dark.png">
+    <img alt="Open in the Macro Deck Store" src="https://assets.macro-deck.app/branding/Open%20in%20the%20Macro%20Deck%20Store%20Badge%20Light.png" height="56">
+  </picture>
+</a>
+
 A [Macro Deck 3](https://macro-deck.app) widget that shows the synced lyrics of the song playing on Spotify:
 the previous, current and next line, sliding up as the song goes on.
 
@@ -50,10 +57,13 @@ refresh token in its own Macro Deck storage. **Disconnect** deletes it.
 
 ## Install
 
+From the [Macro Deck Store](https://macro-deck.app/store/com.justtorood.synced-lyrics), or by hand:
+
 1. Download the `.macroDeckPlugin` file from [Releases](../../releases), or build it yourself (below).
 2. Double-click it, or use **Integrations → Install from file** in Macro Deck. It is not signed, so Macro Deck asks
    you to confirm.
-3. Add the **Synced Lyrics for Spotify** widget and make it at least **2 columns wide**.
+
+Then add the **Synced Lyrics for Spotify** widget and make it at least **2 columns wide**.
 
 Requires Macro Deck 3.0.5 or later and the .NET 10 runtime (Windows).
 
