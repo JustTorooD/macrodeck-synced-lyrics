@@ -369,26 +369,39 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         Zoom = UiValue.From(() => look.Still ? 1 : 0.55 + (0.45 * Ease(frame().Logo))),
         // The turn upright makes "nothing is playing" read as a change of state, not a cut (see DESIGN.md, Motion).
         Rotation = UiValue.From(() => look.Still ? 0 : -25 * (1 - Ease(frame().Logo))),
+        // Zoom and turn around the middle; clients do not agree on a default pivot.
+        OriginX = UiValue.Of(0.5),
+        OriginY = UiValue.Of(0.5),
         Children =
         [
-            new UiModifier
+            // Centred explicitly: the iPad client centres a fixed-size child by default, the PC client did not.
+            new UiStack
             {
-                Key = "logoFade",
-                Opacity = UiValue.From(() => Ease(frame().Logo)),
-                // The logo is how the widget says nothing is playing, so screen readers are told that while it shows.
-                AccessibilityLabel = UiText.Optional(() => frame().Logo >= 0.5 ? UiText.Of("Nothing is playing on Spotify") : UiText.None()),
-                Frame = UiValue.Of(new UiFrame { Width = UiLength.OfBasis(0.62), Height = UiLength.OfBasis(0.62) }),
-                Child = new UiLayer
-                {
-                    Key = "logoArt",
-                    Children =
-                    [
-                        Mark("tile", "M0.22 0 H0.78 A0.22 0.22 0 0 1 1 0.22 V0.78 A0.22 0.22 0 0 1 0.78 1 H0.22 A0.22 0.22 0 0 1 0 0.78 V0.22 A0.22 0.22 0 0 1 0.22 0 Z", "#1c2b24"),
-                        Mark("lineTop", Bar(0.28, 0.72, 0.28), "#5d7a6c"),
-                        Mark("lineMiddle", Bar(0.1875, 0.8125, 0.5), "#7ee2a8"),
-                        Mark("lineBottom", Bar(0.28, 0.72, 0.72), "#5d7a6c"),
-                    ],
-                },
+                Key = "logoCentre",
+                Justify = UiComponentJustify.Center,
+                Align = UiComponentAlignments.Center,
+                Children =
+                [
+                    new UiModifier
+                    {
+                        Key = "logoFade",
+                        Opacity = UiValue.From(() => Ease(frame().Logo)),
+                        // The logo is how the widget says nothing is playing, so screen readers are told that while it shows.
+                        AccessibilityLabel = UiText.Optional(() => frame().Logo >= 0.5 ? UiText.Of("Nothing is playing on Spotify") : UiText.None()),
+                        Frame = UiValue.Of(new UiFrame { Width = UiLength.OfBasis(0.62), Height = UiLength.OfBasis(0.62), AspectRatio = 1 }),
+                        Child = new UiLayer
+                        {
+                            Key = "logoArt",
+                            Children =
+                            [
+                                Mark("tile", "M0.22 0 H0.78 A0.22 0.22 0 0 1 1 0.22 V0.78 A0.22 0.22 0 0 1 0.78 1 H0.22 A0.22 0.22 0 0 1 0 0.78 V0.22 A0.22 0.22 0 0 1 0.22 0 Z", "#1c2b24"),
+                                Mark("lineTop", Bar(0.28, 0.72, 0.28), "#5d7a6c"),
+                                Mark("lineMiddle", Bar(0.1875, 0.8125, 0.5), "#7ee2a8"),
+                                Mark("lineBottom", Bar(0.28, 0.72, 0.72), "#5d7a6c"),
+                            ],
+                        },
+                    },
+                ],
             },
         ],
     };
