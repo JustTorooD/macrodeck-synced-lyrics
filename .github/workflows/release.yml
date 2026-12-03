@@ -1,0 +1,20 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    uses: Macro-Deck-App/GitHub-Actions/.github/workflows/publish-plugin.yml@v1
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      version: ${{ github.event.release.tag_name }}
+      source: 'SpotifyLyrics'
+      changelog: ${{ github.event.release.body }}
+      # Windows-only target (net10.0-windows), so build on a Windows runner.
+      build-per-platform: true
+      # The tests are a console program (dotnet run --project SpotifyLyrics.Tests), not dotnet test.
+      run-tests: false
