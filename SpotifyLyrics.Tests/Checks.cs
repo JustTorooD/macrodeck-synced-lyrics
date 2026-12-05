@@ -168,6 +168,9 @@ public sealed class Checks
         Eq(string.Join("|", w!.Select(x => $"{x.Text}@{x.Start}-{x.End}")), "long@1-1.2|enough@1.2-1.8|now,@2-2.5");
         Eq(string.Join("|", Lyrics.Words([(1, 1.2, "long "), (1.8, 2, "(oh) "), (2, 2.5, "now")], "oh", adLib: true)!.Select(x => $"{x.Text}@{x.Start}")), "oh@1.8");
         Eq(string.Join("|", Lyrics.Words([(1, 1.2, "go"), (1.2, 1.4, "(yeah"), (1.4, 1.6, "ah)"), (1.6, 2, "(oh)")], "yeahah, oh", adLib: true)!.Select(x => x.Text)), "yeahah|oh");
+        // Chinese and Japanese, timed a character at a time with no spaces, give a word per character, punctuation kept on.
+        Eq(string.Join("|", Lyrics.Words([(1, 1.2, "故"), (1.2, 1.4, "事"), (1.4, 1.6, "的"), (1.6, 1.8, "花、")], "故事的花、")!.Select(x => x.Text)), "故|事|的|花、");
+        Eq(string.Join("|", Lyrics.Words([(1, 1.2, "夢"), (1.2, 1.4, "な"), (1.4, 1.6, "ら"), (1.6, 1.8, "ba ")], "夢ならba")!.Select(x => x.Text)), "夢|な|ら|ba");
         Eq(Lyrics.Words([(1, 2, "other ")], "long enough"), null);
         Eq(Lyrics.Words([(1, 2, "Yeah"), (2, 3, "!")], "Yeah!")?.Count, 1);
         Eq(Lyrics.Words([(1, 1.5, "Lyin' "), (1.5, 2, "****")], "Lyin' ****")?.Count, 2);

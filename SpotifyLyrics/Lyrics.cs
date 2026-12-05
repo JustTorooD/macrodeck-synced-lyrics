@@ -112,7 +112,10 @@ public static partial class Lyrics
             }
 
             var piece = kept.ToString();
-            var glued = open && piece.Length > 0 && !char.IsWhiteSpace(piece[0]);
+            // Chinese and Japanese write no spaces, and their sources time a character at a time: each is a word of its
+            // own, or the whole line would be one word too long to show, cut to "...".
+            var glued = open && piece.Length > 0 && !char.IsWhiteSpace(piece[0])
+                && !IsCjk(piece[0]) && !(words.Count > 0 && IsCjk(words[^1].Text[^1]));
             var word = piece.Trim();
             // A censored word ("****") or "&" is a word of its own, not punctuation of the word before.
             var isWord = word.Any(char.IsLetterOrDigit) || word.Contains('*') || word == "&";
@@ -134,6 +137,10 @@ public static partial class Lyrics
 
         return words.Count > 0 && Letters(string.Concat(words.Select(w => w.Text))) == Letters(text) ? words : null;
     }
+
+    /// <summary>A Chinese character, or Japanese kana or kanji: scripts written without spaces between words.</summary>
+    public static bool IsCjk(char c) =>
+        c is (>= '぀' and <= 'ヿ') or (>= '㐀' and <= '䶿') or (>= '一' and <= '鿿') or (>= '豈' and <= '﫿');
 
     /// <summary>
     /// Words split into at most <paramref name="rows"/> rows of about equal length, for a line drawn word by word.

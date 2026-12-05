@@ -733,7 +733,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 // as wrapped lines do and never move; a growing word reaches up over the row's top for a moment.
                 Align = UiComponentAlignments.End,
                 MainSize = fontSize * 1.15,
-                Gap = fontSize * 0.3,
+                // Chinese and Japanese put no space between words, so their characters sit side by side.
+                Gap = UiSize.From(() => UiLength.OfBasis(Items().Any(w => Lyrics.IsCjk(w.Text[0])) ? 0 : fontSize * 0.3)),
                 Children =
                 [
                     .. look.Align == UiComponentAlignments.Start ? [] : new[] { SpareRun("sa") },
