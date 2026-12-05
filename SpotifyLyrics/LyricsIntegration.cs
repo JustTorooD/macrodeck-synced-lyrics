@@ -555,7 +555,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             Scale: ScaleFor(appearance.FontSize),
             Align: AlignFor(appearance.TextAlign));
         // Keys along the lyrics are one or two letters: every update names a node by its whole path of keys, and a line
-        // drawn word by word has a node for each word in each of its four layouts.
+        // drawn word by word has a node for each word in each of its five layouts.
         var root = Root(surface, frame, look) with { Fill = true };
         return background is { Length: > 0 }
             ? new UiStack { Key = "b", Background = UiValue.Of(background), Children = [root] }
@@ -700,9 +700,15 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {
                         Key = "t",
                         // Sizes are fractions of the tile, so a bigger tile gets bigger text; each step trades size
-                        // for one more line, so a long line shrinks instead of being cut (see DESIGN.md, Type).
+                        // or a line for room, so a long line shrinks instead of being cut (see DESIGN.md, Type).
                         // A line drawn word by word cannot wrap, so it is split into rows: one row at the large size first.
-                        Children = [Text("l1", 0.11 * look.Scale, 2, 1), Text("l2", 0.11 * look.Scale, 2, 2), Text("m", 0.085 * look.Scale, 3, 3), Text("s", 0.065 * look.Scale, 4, 4)],
+                        // Rows are split evenly, so a size gets its two-row layout before three rows: three rows of a
+                        // line that fits in two left a word alone in the middle and pushed into the next line.
+                        Children =
+                        [
+                            Text("l1", 0.11 * look.Scale, 2, 1), Text("l2", 0.11 * look.Scale, 2, 2),
+                            Text("m2", 0.085 * look.Scale, 2, 2), Text("m", 0.085 * look.Scale, 3, 3), Text("s", 0.065 * look.Scale, 4, 4),
+                        ],
                     },
                 },
             ],

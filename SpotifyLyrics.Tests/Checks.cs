@@ -358,7 +358,8 @@ public sealed class Checks
                 var bytes = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeWriter.WriteToUtf8Bytes(envelope);
                 var read = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeReader.Read(bytes);
                 Eq(read.Succeeded ? "" : read.Error?.ToString(), "");
-                Eq(bytes.Length < 56 * 1024, true);
+                // 62 KB: the five layouts put this worst case near 60 KB, and 2 KB stay spare under the hard limit.
+                Eq(bytes.Length < 62 * 1024, true);
             }
         }
 
