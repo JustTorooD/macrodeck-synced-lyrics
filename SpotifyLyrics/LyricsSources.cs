@@ -137,8 +137,8 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
                 .Select(g => Lyrics.Parse(g.Key))
                 .FirstOrDefault() ?? [];
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException
-            || (ex is TaskCanceledException && !token.IsCancellationRequested))
+        // Any failure, as in TryFetchAsync: a broken upload of the original must not cost this song its lyrics.
+        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
         {
             logger.LogInformation(ex, "Could not load the original song's lyrics to compare with");
             return [];
