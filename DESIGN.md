@@ -23,9 +23,7 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 - Macro Deck's own interface font, so the tile looks at home among the other widgets on the deck.
 - Bold for every lyric line: the tile is read at a glance from a distance, where regular weight thins out.
 - Sizes are fractions of the tile's height so a taller tile gets bigger text; long lines step down from 0.11 to
-  0.085 to 0.065 before anything is cut. Requested ("puntini": no ellipsis). A line drawn word by word is split
-  into rows of even length, so 0.085 tries two rows before three: three rows of a line that fits in two left one
-  word alone in the middle and pushed the line into its neighbours.
+  0.085 to 0.065 before anything is cut. Requested ("puntini": no ellipsis).
 - The font size field (7 to 21, 14 by default) scales every size by its ratio to 14, a button label's default, so
   the lines never run into each other.
 - Ad-libs (words in parentheses) sit under their line at 65% of its size, in the secondary colour.
@@ -59,9 +57,7 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
   turns from the secondary to the main colour when it is sung, grows 15% over 0.15 s and settles back over 0.3 s
   after its end. Requested ("make it bigger for each word, like Spicy Lyrics"). It grows by text size from the
   row's bottom line, so a growing word rises. Rows sit as close as wrapped lines (a growing word reaches over the row above for a moment), and an invisible spare on the side away from the alignment
-  shrinks as the words grow, so the row keeps its size and the line never jumps. It shrinks a quarter more than the
-  guessed growth, and words that overlap grow less once the spare is used up: a row that widened for one frame made
-  the line flicker between layouts. Plain text, because a zoom transform
+  shrinks as the words grow, so the row keeps its size and the line never jumps. Plain text, because a zoom transform
   around each word laid out differently on the PC and iPad clients. Ad-libs the source times too are drawn the same way, in their subtitle row at 65%. Lines without
   word timing look as before.
 - A word-timed line whose last word ends 6 s or more before the next line steps back for a ♪ break once that word has

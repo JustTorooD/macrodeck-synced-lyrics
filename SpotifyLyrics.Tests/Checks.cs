@@ -358,19 +358,8 @@ public sealed class Checks
                 var bytes = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeWriter.WriteToUtf8Bytes(envelope);
                 var read = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeReader.Read(bytes);
                 Eq(read.Succeeded ? "" : read.Error?.ToString(), "");
-                // 62 KB: the five layouts put this worst case near 60 KB, and 2 KB stay spare under the hard limit.
-                Eq(bytes.Length < 62 * 1024, true);
+                Eq(bytes.Length < 56 * 1024, true);
             }
-        }
-
-        // Words grow in full while the row's spare holds their growth with its margin, and less, by one share, past it,
-        // so overlapping words never widen the row: a wider row made the layout switch and the line flicker.
-        {
-            var scale = typeof(LyricsIntegration).GetMethod("GrowthScale", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-            double Scaled(double grown) => (double)scale.Invoke(null, [grown])!;
-            Eq(Scaled(0), 1.0);
-            Eq(Scaled(1.2), 1.0);
-            Eq(new[] { 1.3, 2.0, 4.0 }.All(g => Scaled(g) < 1 && 1.25 * g * Scaled(g) <= 1.5 + 1e-9), true);
         }
 
         // The lyrics server saves a song once, never one without a length (it matches every version, so one user could

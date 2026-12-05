@@ -55,7 +55,7 @@ README says.
 
 ## Rules for this plugin
 
-- A widget update must stay under Macro Deck's 64 KB limit, and all five layouts travel in each update.
+- A widget update must stay under Macro Deck's 64 KB limit, and all four layouts travel in each update.
   Raising `Lyrics.MaxWordsByWord` or `Lyrics.MaxAdLibWordsByWord` means rerunning the size check in
   `Checks.cs` with the new worst case.
 - The sources are third-party services. Every fetch forwards the cancellation token and fails soft; a
