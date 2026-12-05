@@ -90,10 +90,10 @@ storage on your PC.
 ## Build
 
 With the [.NET 10 SDK](https://dotnet.microsoft.com/download) and the Macro Deck plugin CLI
-(`dotnet tool install --global MacroDeck.Plugin.Cli --prerelease`):
+(`dotnet tool install --global MacroDeck.Plugin.Cli --version 3.1.0`):
 
 ```powershell
-dotnet run --project SpotifyLyrics.Tests
+dotnet test macrodeck-synced-lyrics.slnx
 ```
 
 ```powershell

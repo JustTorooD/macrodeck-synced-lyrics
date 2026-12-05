@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="SpotifyLyrics.Tests/SpotifyLyrics.Tests.csproj" />
+  <Project Path="SpotifyLyrics/SpotifyLyrics.csproj" />
+</Solution>
