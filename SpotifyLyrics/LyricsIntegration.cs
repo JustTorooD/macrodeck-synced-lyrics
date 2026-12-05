@@ -50,7 +50,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private readonly ILogger _logger;
     private readonly LyricsSources _lyrics;
     private readonly LyricsVariables _variables;
-    private readonly WindowsPlayback _windows = new();
+    private readonly WindowsPlayback _windows;
     private readonly SpotifyAccount _account;
     private readonly SpotifyPlayback _spotify;
     private readonly Dictionary<string, LyricsEngine> _engines = [];
@@ -64,6 +64,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     {
         _logger = logger;
         _lyrics = new LyricsSources(logger);
+        _windows = new WindowsPlayback(logger);
         _variables = new LyricsVariables(logger);
         _account = new SpotifyAccount(logger);
         _spotify = new SpotifyPlayback(_account, logger);
