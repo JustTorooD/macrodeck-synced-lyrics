@@ -458,7 +458,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var background = appearance.BackgroundColor;
         var colours = background is { Length: > 0 } ? Lyrics.ReadableText(background) : null;
         // The user's own text colour is used as given; without a known background, the lines around get it at 70%.
-        var picked = ReadString(data, TextColorKey) is { } c && System.Text.RegularExpressions.Regex.IsMatch(c, "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$") ? c : null;
+        var picked = ReadString(data, TextColorKey) is { } c && Lyrics.IsColour(c) ? c : null;
         var look = new Look(
             picked ?? colours?.Primary,
             colours?.Secondary ?? (picked is null ? null : picked[..7] + "b3"),
@@ -653,8 +653,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 .. Enumerable.Range(0, rows).Select(row => new UiWhen
                 {
                     Key = $"hw{row}",
-                    Condition = ByWord,
-                    Content = () => WordRow($"r{row}", t => t.Words, row, () => rows, fontSize),
+                    Condition = () => ByWord() && row < Lyrics.MainRows(text(frame()), rows, AdLibSize),
+                    Content = () => WordRow($"r{row}", t => t.Words, row, () => Lyrics.MainRows(text(frame()), rows, AdLibSize), fontSize),
                 }),
                 new UiWhen
                 {

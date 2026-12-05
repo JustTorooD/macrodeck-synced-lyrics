@@ -191,6 +191,15 @@ public sealed class Checks
         Eq(Lyrics.AdLibRows(ido, 2, 0.65), 1);
         Eq(Lyrics.AdLibRows(ido with { Main = "Oh" }, 2, 0.65), 2);
         Eq(Lyrics.AdLibRows(ido with { Main = "Oh" }, 1, 0.65), 1);
+        // The other way round: a short line over a long ad-lib stays on one row, and the line split in two still splits.
+        var brief = new LyricText("I do", "Say it again, say it again, say it", ws[..2], ws);
+        Eq(Lyrics.MainRows(brief, 2, 0.65), 1);
+        Eq(Lyrics.AdLibRows(brief, 2, 0.65), 2);
+        Eq(Lyrics.MainRows(ido, 2, 0.65), 2);
+        Eq(Lyrics.MainRows(ido with { AdLib = "" }, 2, 0.65), 2);
+        Eq(Lyrics.IsColour("#1a2b3c"), true);
+        Eq(Lyrics.IsColour("#1a2b3cff"), true);
+        Eq(Lyrics.IsColour("red"), false);
         Eq(Lyrics.WordGrowth(ws[0], -0.1), 0.0);
         Eq(Lyrics.WordGrowth(ws[0], 0.5), 1.0);
         Eq(Lyrics.WordGrowth(ws[0], 1 + Lyrics.WordSettleSeconds), 0.0);
