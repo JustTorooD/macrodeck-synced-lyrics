@@ -79,8 +79,8 @@ Set in the widget's **Song source** setting:
 4. With the settings panel open, press **Connect Spotify** from the Macro Deck app on the same PC, and allow access
    in the browser.
 
-The login uses PKCE, so no client secret is needed. The plugin only asks to read what is playing, and keeps a
-refresh token in its own Macro Deck storage. **Disconnect** deletes it.
+The login uses PKCE, so no client secret is needed. The plugin only asks to read what is playing and what is queued
+next, and keeps a refresh token in its own Macro Deck storage. **Disconnect** deletes it.
 
 ## Install
 
@@ -97,14 +97,26 @@ Requires Macro Deck 3.1.0 or later and the .NET 10 runtime (Windows).
 ## Privacy
 
 For each song, its title, artist and length are sent to lyrics.solotoro.dev, the plugin's own server, which asks the
-sources below and keeps the lyrics it picks for 30 days, for everyone who plays the song. When NetEase or LRCLIB has
-nothing under those names, the server asks musicbrainz.org for the song's names in their original script (米津玄師 for
-Kenshi Yonezu) and tries again. **Report wrong lyrics** sends the song's title, artist and length to the same server,
-which keeps them until the song is fixed. When the server does not answer, the
-title, artist, album and length are sent to lrcmux.dev, lrclib.net, lrc.red, unison.boidu.dev and music.163.com directly. Nothing about you or your
-account is sent to any of them. With the Spotify account option, the plugin
-talks to Spotify with your login, only to read what is playing. Saved lyrics stay in the plugin's own Macro Deck
-storage on your PC.
+sources listed above and keeps the lyrics it picks for 30 days, for everyone who plays the song. When NetEase or
+LRCLIB has nothing under those names, the server asks musicbrainz.org for the song's names in their original script
+(米津玄師 for Kenshi Yonezu) and tries again. **Report wrong lyrics** sends the song's title, artist and length to the
+same server, which keeps them until the song is fixed. When the server does not answer, the title, artist, album and
+length are sent to lrcmux.dev, lrclib.net, lrc.red, unison.boidu.dev and music.163.com directly. Nothing about you or
+your account is sent to any of them. With the Spotify account option, the plugin talks to Spotify with your login, only
+to read what is playing and what is queued next. Saved lyrics stay in the plugin's own Macro Deck storage on your PC.
+
+## Lyrics server
+
+[`LyricsServer`](LyricsServer) is a small ASP.NET Core app built from the plugin's own lyrics code, run with Docker:
+
+```powershell
+docker compose -f LyricsServer/compose.yaml up -d --build
+```
+
+It keeps its saved songs, fixes and reports in the folder mounted at `/data`. Each user may ask for 30 songs a minute
+and send 10 reports an hour. When the environment sets `ADMIN_TOKEN` to a random value of at least 32 characters, the
+owner's page at `/admin` lists reported songs and fixes a song for everyone with LRC or TTML lyrics; without it there
+is no admin page.
 
 ## Build
 
