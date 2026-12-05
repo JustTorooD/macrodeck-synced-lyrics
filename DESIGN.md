@@ -59,7 +59,9 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
   turns from the secondary to the main colour when it is sung, grows 15% over 0.15 s and settles back over 0.3 s
   after its end. Requested ("make it bigger for each word, like Spicy Lyrics"). It grows by text size from the
   row's bottom line, so a growing word rises. Rows sit as close as wrapped lines (a growing word reaches over the row above for a moment), and an invisible spare on the side away from the alignment
-  shrinks as the words grow, so the row keeps its size and the line never jumps. Plain text, because a zoom transform
+  shrinks as the words grow, so the row keeps its size and the line never jumps. It shrinks a quarter more than the
+  guessed growth, and words that overlap grow less once the spare is used up: a row that widened for one frame made
+  the line flicker between layouts. Plain text, because a zoom transform
   around each word laid out differently on the PC and iPad clients. Ad-libs the source times too are drawn the same way, in their subtitle row at 65%. Lines without
   word timing look as before.
 - A word-timed line whose last word ends 6 s or more before the next line steps back for a ♪ break once that word has

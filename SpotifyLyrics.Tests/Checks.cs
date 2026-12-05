@@ -363,6 +363,16 @@ public sealed class Checks
             }
         }
 
+        // Words grow in full while the row's spare holds their growth with its margin, and less, by one share, past it,
+        // so overlapping words never widen the row: a wider row made the layout switch and the line flicker.
+        {
+            var scale = typeof(LyricsIntegration).GetMethod("GrowthScale", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            double Scaled(double grown) => (double)scale.Invoke(null, [grown])!;
+            Eq(Scaled(0), 1.0);
+            Eq(Scaled(1.2), 1.0);
+            Eq(new[] { 1.3, 2.0, 4.0 }.All(g => Scaled(g) < 1 && 1.25 * g * Scaled(g) <= 1.5 + 1e-9), true);
+        }
+
         // The lyrics server saves a song once, never one without a length (it matches every version, so one user could
         // fill it with another version's lyrics), and a fix by hand applies within 3 s of its length only.
         {

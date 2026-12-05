@@ -32,6 +32,14 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // the settling one about half way.
     private const double SpareWords = 1.5;
 
+    // A quarter more than the guessed growth comes off the spare, since letters only estimate width: a row that widened
+    // at all, for one frame, made the deck's first-fit layout switch and the line flicker.
+    private const double SpareMargin = 1.25;
+
+    // Held words, and fast ones settling while the next grow, can add up to more growth than the spare holds; then every
+    // word in the row grows less, by the same share, so the row never widens.
+    private static double GrowthScale(double grown) => grown * SpareMargin <= SpareWords ? 1 : SpareWords / (grown * SpareMargin);
+
     // Ad-libs at 65% of their line's size: small enough to read as its subtitle, large enough to read at a glance.
     private const double AdLibSize = 0.65;
 
@@ -807,11 +815,19 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             // room for the growth and shrinks by as much as the words grow, so the row keeps one width. It sits on the
             // side away from the alignment, half on each side when centred, so resting words line up with plain lines.
             // Widths are taken as proportional to letters, close enough for a spare of a fifth of a word.
-            double Spare()
+            double Grown()
             {
                 var longest = Math.Max(1, Longest().Length);
-                var grown = Items().Sum(w => Growth(w) * w.Text.Length / longest);
-                return Math.Max(0.001, WordGrowth * (SpareWords - grown));
+                return Items().Sum(w => Growth(w) * w.Text.Length / longest);
+            }
+
+            double Scale() => GrowthScale(Grown());
+
+            // The spare shrinks by more than the words grow, so a letter-count guess that runs short never widens the row.
+            double Spare()
+            {
+                var grown = Grown();
+                return Math.Max(0.001, WordGrowth * (SpareWords - (SpareMargin * grown * GrowthScale(grown))));
             }
 
             // Node ids are capped at 128 characters and a word sits deep in the tree, so its keys are one or two letters.
@@ -834,7 +850,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {
                         Key = $"s{slot}",
                         Condition = () => slot < Items().Count,
-                        Content = () => Word($"g{slot}", () => Items()[slot], fontSize),
+                        Content = () => Word($"g{slot}", () => Items()[slot], fontSize, Scale),
                     }),
                     .. look.Align == UiComponentAlignments.End ? [] : new[] { SpareRun("sb") },
                 ],
@@ -867,7 +883,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
 
         // A word lights up when its time comes, and grows a little while it is sung, then settles back (see DESIGN.md,
         // Motion). With reduced motion it only lights up.
-        UiTextRun Word(string key, Func<LyricWord> word, double fontSize)
+        UiTextRun Word(string key, Func<LyricWord> word, double fontSize, Func<double> scale)
         {
             bool Sung() => frame().Clock < 0 || frame().Clock >= word().Start;
             return new UiTextRun
@@ -875,7 +891,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 // A when's key is not part of its content's id, so the slot number goes here.
                 Key = key,
                 Text = UiText.From(() => word().Text),
-                Size = UiSize.From(() => UiLength.OfBasis(fontSize * (1 + (WordGrowth * Growth(word()))))),
+                Size = UiSize.From(() => UiLength.OfBasis(fontSize * (1 + (WordGrowth * Growth(word()) * scale())))),
                 Weight = UiComponentTextWeights.Bold,
                 FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),
                 // Words still to come use the colour of the lines around, which keeps the contrast minimum.
