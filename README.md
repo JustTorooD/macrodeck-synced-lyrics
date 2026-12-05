@@ -102,6 +102,10 @@ cd SpotifyLyrics; macrodeck-plugin build --output dist
 
 The package lands in `SpotifyLyrics/dist`. Design choices and their reasons are in [DESIGN.md](DESIGN.md).
 
+After a dependency change, regenerate the NuGet part of [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) from the
+publish output with the Macro Deck skill's `inventory-dependencies.py SpotifyLyrics/bin/publish/win-x64 --notices`,
+and keep the Windows SDK projection section at its end.
+
 ## License
 
 [MIT](LICENSE)
