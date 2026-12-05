@@ -7,7 +7,7 @@ namespace SpotifyLyrics;
 /// Follows one song source with one lyrics choice while at least one widget using them is shown, showing the lyrics
 /// <paramref name="delay"/> seconds later than the song's position (earlier when negative).
 /// </summary>
-public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null) : IDisposable
+public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null, bool romanize = false) : IDisposable
 {
     // Macro Deck accepts 30 updates per second for one widget; this stays just under it.
     private static readonly TimeSpan SlideTick = TimeSpan.FromMilliseconds(36);
@@ -28,6 +28,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     // Kept while no widget is shown, so coming back to the folder does not load the lyrics again.
     private string? _song;
     private IReadOnlyList<LyricLine> _lines = [];
+    private Track? _prefetched;
 
     public UiState<LyricsFrame> Frame { get; } = new(NotPlaying);
 
@@ -75,7 +76,12 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     /// <summary>Fetches the song's lyrics again, after the saved ones were forgotten.</summary>
     public void Reload() => _song = null;
 
-    private string Choice => lyricsChoice;
+    public string Choice => lyricsChoice;
+
+    /// <summary>The song lyrics were last loaded for while it plays, for a report of wrong lyrics; null when none.</summary>
+    public Track? Playing { get; private set; }
+
+    private bool Romanize => romanize;
 
     /// <summary>
     /// Takes over the song <paramref name="other"/> shows lyrics for, so a widget whose settings just changed keeps
@@ -84,7 +90,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     /// </summary>
     public void ContinueFrom(LyricsEngine other)
     {
-        if (other == this || other.Choice != lyricsChoice)
+        if (other == this || other.Choice != lyricsChoice || other.Romanize != romanize)
         {
             return;
         }
@@ -166,6 +172,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             {
                 _song = null;
                 _lines = [];
+                Playing = null;
                 variables?.Publish(this, "", "", "", "");
                 // A problem is text to read, so the logo makes way for it; plain silence shows the logo.
                 var problem = source.Problem;
@@ -182,6 +189,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                 // Lines before song, for ContinueFrom.
                 _lines = [];
                 _song = key;
+                Playing = null;
                 retryAt = DateTimeOffset.MaxValue;
                 // Not "♪": that mark means an instrumental break, and loading must not look like one.
                 Show(LyricsFrame.Message("Loading lyrics"));
@@ -194,9 +202,12 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
 
                 if (track.Title.Length > 0 && track.Artist.Length > 0)
                 {
+                    Playing = track;
                     try
                     {
-                        _lines = await lyrics.FetchAsync(track, lyricsChoice, token);
+                        var fetched = await lyrics.FetchAsync(track, lyricsChoice, token);
+                        var withBreaks = Lyrics.WithBreaks(fetched);
+                        _lines = romanize ? Lyrics.Romanized(withBreaks) : withBreaks;
                         if (_lines.Count == 0)
                         {
                             Show(LyricsFrame.Message("No synced lyrics"));
@@ -221,9 +232,28 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             var shown = _lines.Count > 0 ? Frame.Peek() : null;
             variables?.Publish(this, track.Title, track.Artist, Words(shown?.Current), Words(shown?.Next));
 
+            if (source.Next is { } next && next != _prefetched && next != track)
+            {
+                _prefetched = next;
+                _ = PrefetchAsync(next, token);
+            }
+
             // A line being sung word by word keeps its words growing and settling at the full frame rate.
             var moving = Frame.Peek().Progress < 1 || Frame.Peek().Clock >= 0 || logo != (playback.Playing ? 0 : 1);
             await Task.Delay(moving ? NextFrame() : IdleTick, token);
+        }
+    }
+
+    // Saved by the fetch, so the next song's lyrics show the moment it starts.
+    private async Task PrefetchAsync(Track next, CancellationToken token)
+    {
+        try
+        {
+            await lyrics.FetchAsync(next, lyricsChoice, token);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+        {
+            logger.LogInformation(ex, "Could not load the next song's lyrics early");
         }
     }
 

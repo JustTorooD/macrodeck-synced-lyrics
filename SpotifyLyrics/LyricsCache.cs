@@ -16,7 +16,7 @@ public sealed class LyricsCache(IIntegrationStorage storage)
     private static readonly TimeSpan MaxAge = TimeSpan.FromDays(30);
 
     // Lyrics are saved after parsing, so a change to how they are parsed must not find the old ones: raise this then.
-    private const int Format = 5;
+    private const int Format = 8;
 
     // Songs kept at most; the oldest saved goes first. A few MB of storage at most.
     public const int MaxSongs = 500;
@@ -62,6 +62,10 @@ public sealed class LyricsCache(IIntegrationStorage storage)
             _indexGate.Release();
         }
     }
+
+    /// <summary>Forgets one song's saved lyrics; it is fetched again the next time it plays.</summary>
+    public async Task ForgetAsync(Track track, string choice, CancellationToken token) =>
+        await storage.DeleteAsync(KeyFor(track, choice), token);
 
     /// <summary>Forgets every saved song; each is fetched again the next time it plays.</summary>
     public async Task ClearAsync(CancellationToken token)

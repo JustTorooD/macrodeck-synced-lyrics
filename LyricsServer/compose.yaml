@@ -1,0 +1,17 @@
+services:
+  lyrics:
+    build:
+      context: ..
+      dockerfile: LyricsServer/Dockerfile
+    container_name: synced-lyrics
+    restart: unless-stopped
+    # Only the Cloudflare tunnel on this machine reaches it.
+    ports:
+      - "127.0.0.1:3020:8080"
+    # ADMIN_TOKEN for the /admin page, kept on the VPS only; without the file there is no admin page.
+    env_file:
+      - path: /opt/synced-lyrics/admin.env
+        required: false
+    volumes:
+      - /opt/synced-lyrics/data:/data
+    mem_limit: 256m

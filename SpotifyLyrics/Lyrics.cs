@@ -8,9 +8,10 @@ public sealed record LyricWord(double Start, double End, string Text);
 
 /// <summary>
 /// A line's main words, and its ad-libs (the words in parentheses). Either can be empty. Words and AdLibWords hold
-/// each word's own timing when the source has it, else null.
+/// each word's own timing when the source has it, else null. Reading is the line in Latin letters, ad-libs in
+/// parentheses, when the source gives one for a line in another script; else empty.
 /// </summary>
-public sealed record LyricText(string Main, string AdLib, IReadOnlyList<LyricWord>? Words = null, IReadOnlyList<LyricWord>? AdLibWords = null)
+public sealed record LyricText(string Main, string AdLib, IReadOnlyList<LyricWord>? Words = null, IReadOnlyList<LyricWord>? AdLibWords = null, string Reading = "")
 {
     public static LyricText Empty { get; } = new("", "");
 }
@@ -99,9 +100,9 @@ public static partial class Lyrics
             var kept = new System.Text.StringBuilder();
             foreach (var c in raw)
             {
-                if (c == '(' || (c == ')' && depth > 0))
+                if (c is '(' or '（' || (c is ')' or '）' && depth > 0))
                 {
-                    depth += c == '(' ? 1 : -1;
+                    depth += c is '(' or '（' ? 1 : -1;
                     // Each parenthesis ends an ad-lib word, so "(oh)(yeah)" is two.
                     kept.Append(adLib ? " " : "");
                 }
@@ -114,8 +115,8 @@ public static partial class Lyrics
             var piece = kept.ToString();
             // Chinese and Japanese write no spaces, and their sources time a character at a time: each is a word of its
             // own, or the whole line would be one word too long to show, cut to "...".
-            var glued = open && piece.Length > 0 && !char.IsWhiteSpace(piece[0])
-                && !IsCjk(piece[0]) && !(words.Count > 0 && IsCjk(words[^1].Text[^1]));
+            var glued = open && words.Count > 0 && piece.Length > 0 && !char.IsWhiteSpace(piece[0])
+                && !IsCjk(piece[0]) && !IsCjk(words[^1].Text[^1]);
             var word = piece.Trim();
             // A censored word ("****") or "&" is a word of its own, not punctuation of the word before.
             var isWord = word.Any(char.IsLetterOrDigit) || word.Contains('*') || word == "&";
@@ -334,18 +335,275 @@ public static partial class Lyrics
         return total;
     }
 
-    /// <summary>Lines sorted by time. One LRC line may carry several timestamps.</summary>
-    public static IReadOnlyList<LyricLine> Parse(string lrc) =>
-        [.. lrc.Split('\n')
+    /// <summary>
+    /// Lines sorted by time. One LRC line may carry several timestamps. When most Chinese or Japanese lines end in
+    /// their romaji or translation in parentheses, as "ゆびきり (Yubikiri)", that is the line's reading, not an ad-lib.
+    /// </summary>
+    public static IReadOnlyList<LyricLine> Parse(string lrc)
+    {
+        var stamped = Stamped(lrc).Select(l => (l.Time, l.Text, Reading: ReadingOf(l.Text))).ToList();
+        var cjk = stamped.Count(l => l.Text.Any(IsCjk));
+        var readings = cjk > 0 && stamped.Count(l => l.Reading is not null) * 2 >= cjk;
+        return [.. stamped.Select(l => new LyricLine(l.Time, readings && l.Reading is { } r ? Split(r.Main) with { Reading = r.Reading } : Split(l.Text)))];
+    }
+
+    // Each timestamp of each line with the line's text, sorted by time.
+    private static IEnumerable<(double Time, string Text)> Stamped(string lrc) =>
+        lrc.Split('\n')
             .SelectMany(raw =>
             {
-                var text = Split(Stamp().Replace(raw, "").Trim());
-                return Stamp().Matches(raw).Select(m => new LyricLine(
-                    (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * 60)
-                        + double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture),
-                    text));
+                var text = Stamp().Replace(raw, "").Trim();
+                return Stamp().Matches(raw).Select(m => (
+                    Time: (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * 60) + double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture),
+                    Text: text));
             })
-            .OrderBy(l => l.Time)];
+            .OrderBy(l => l.Time);
+
+    // The line before its last part in Latin letters in parentheses, and that part; null when it has none. An ad-lib like
+    // "(yeah)" looks the same, so Parse takes these only when most lines have one.
+    private static (string Main, string Reading)? ReadingOf(string text)
+    {
+        for (var at = text.IndexOf('('); at >= 0; at = text.IndexOf('(', at + 1))
+        {
+            var before = text[..at].Trim();
+            var after = text[(at + 1)..];
+            // At least a letter for each character of the line: "(Yubikiri)" reads "ゆびきり", "(yeah)" is an echo.
+            if (before.Any(IsCjk) && !after.Any(IsCjk) && after.Count(char.IsLetter) >= before.Count(IsCjk))
+            {
+                var reading = after.Count(c => c == ')') > after.Count(c => c == '(') ? after[..after.LastIndexOf(')')] : after;
+                // Some uploads wrote the reading over the line's own closing parenthesis: "あなたがいい（いい (... (ii))".
+                var open = before.Count(c => c is '(' or '（') - before.Count(c => c is ')' or '）');
+                return (before + new string('）', Math.Max(0, open)), reading.Trim());
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The song's title in its original script from the artist's recordings near its length (title, milliseconds off),
+    /// else <paramref name="title"/>. A prolific artist has several songs within a second of each other, so the closest
+    /// is taken only when it is clearly closer than any other title. Only a title in another script, judged by its
+    /// letters ("Don’t" is Latin): a Latin one is the player's own or another song ("Nothing Without You" for "Blinding Lights").
+    /// </summary>
+    public static string OriginalTitle(string title, IEnumerable<(string Title, double Off)> recordings)
+    {
+        var near = recordings.Where(r => r.Title.Length > 0).OrderBy(r => r.Off).ToList();
+        return near is [var best, ..] && best.Off <= 1000 && !best.Title.Where(char.IsLetter).All(c => c < 'ʰ')
+            && near.FirstOrDefault(r => !string.Equals(r.Title, best.Title, StringComparison.OrdinalIgnoreCase)) is var other
+            && (other.Title is null || other.Off >= 2 * best.Off)
+                ? best.Title
+                : title;
+    }
+
+    /// <summary>
+    /// Readings for lines that have none, from another source's line with the same words: an lrclib upload with romaji
+    /// can lend them to word-timed lyrics picked from another source.
+    /// </summary>
+    public static IReadOnlyList<LyricLine> BorrowReadings(IReadOnlyList<LyricLine> lines, IEnumerable<IReadOnlyList<LyricLine>> others)
+    {
+        var readings = others.SelectMany(o => o)
+            .Where(l => l.Text.Reading.Length > 0 && Letters(l.Text.Main).Length > 0)
+            .GroupBy(l => Letters(l.Text.Main))
+            .ToDictionary(g => g.Key, g => g.First().Text.Reading);
+        return readings.Count == 0
+            ? lines
+            : [.. lines.Select(l => l.Text.Reading.Length == 0 && readings.TryGetValue(Letters(l.Text.Main), out var r) ? l with { Text = l.Text with { Reading = r } } : l)];
+    }
+
+    /// <summary>
+    /// The lines to show in Latin letters: a line's reading in place of its text, and Korean spelled out by rule.
+    /// A line with neither stays as it is.
+    /// </summary>
+    public static IReadOnlyList<LyricLine> Romanized(IReadOnlyList<LyricLine> lines) =>
+        [.. lines.Select(l => l.Text.Reading.Length > 0
+            ? l with { Text = Split(l.Text.Reading) }
+            : (l.Text.Main + l.Text.AdLib).Any(IsHangul)
+                ? l with
+                {
+                    Text = l.Text with
+                    {
+                        Main = Hangul(l.Text.Main),
+                        AdLib = Hangul(l.Text.AdLib),
+                        Words = l.Text.Words?.Select(w => w with { Text = Hangul(w.Text) }).ToList(),
+                        AdLibWords = l.Text.AdLibWords?.Select(w => w with { Text = Hangul(w.Text) }).ToList(),
+                    },
+                }
+                : l)];
+
+    private static bool IsHangul(char c) => c is >= '가' and <= '힣';
+
+    private static readonly string[] Initials = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
+    private static readonly string[] Vowels = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"];
+    // Each final consonant at the end of a word or before another consonant, and carried over to a next syllable that
+    // starts with a vowel.
+    private static readonly string[] Finals = ["", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"];
+    // A silent ㅎ is dropped: 좋아 "joa", 괜찮아 "gwaenchana", 싫어 "sireo".
+    private static readonly string[] Carried = ["", "g", "kk", "ks", "n", "nj", "n", "d", "r", "lg", "lm", "lb", "ls", "lt", "lp", "r", "m", "b", "ps", "s", "ss", "ng", "j", "ch", "k", "t", "p", ""];
+
+    /// <summary>
+    /// Korean in the Revised Romanization, as it is said where two syllables of a word meet: "감사합니다" is
+    /// "gamsahamnida", "같이" is "gachi". Other text is kept.
+    /// shortcut: compounds that add a sound the spelling does not show (솜이불 "somnibul") come out as spelled; that needs a word list.
+    /// </summary>
+    public static string Hangul(string text)
+    {
+        var result = new System.Text.StringBuilder();
+        string? changed = null;
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (!IsHangul(text[i]))
+            {
+                result.Append(text[i]);
+                changed = null;
+                continue;
+            }
+
+            var syllable = text[i] - '가';
+            var final = syllable % 28;
+            result.Append(changed ?? Initials[syllable / 588]).Append(Vowels[syllable / 28 % 21]);
+            changed = null;
+            if (i + 1 < text.Length && IsHangul(text[i + 1]))
+            {
+                var next = text[i + 1] - '가';
+                (var coda, changed) = Meet(final, next / 588, next / 28 % 21);
+                result.Append(coda);
+            }
+            else
+            {
+                result.Append(Finals[final]);
+            }
+        }
+
+        return result.ToString();
+    }
+
+    // How a syllable's last consonant and the next syllable's first one are said together: the last one, and the next
+    // one when it changes. Indexes are Unicode's: final 6 ㄶ, 7 ㄷ, 15 ㅀ, 22 ㅈ, 23 ㅊ, 25 ㅌ, 27 ㅎ; initial 0 ㄱ,
+    // 2 ㄴ, 3 ㄷ, 5 ㄹ, 6 ㅁ, 11 ㅇ (none), 12 ㅈ, 18 ㅎ; vowel 20 ㅣ.
+    private static (string Final, string? Initial) Meet(int final, int initial, int vowel)
+    {
+        if (final == 0)
+        {
+            return ("", null);
+        }
+
+        if (initial == 11)
+        {
+            // ㄷ and ㅌ before 이 are said ㅈ and ㅊ: 같이 "gachi".
+            return final is 7 or 25 && vowel == 20 ? ("", final == 7 ? "j" : "ch") : ("", Carried[final]);
+        }
+
+        // ㅎ makes ㄱ, ㄷ, ㅈ next to it aspirated: 좋다 "jota", 많고 "manko", 축하 "chuka".
+        var withH = final is 6 or 15 or 27;
+        var rest = final switch { 6 => "n", 15 => "l", _ => "" };
+        if (withH && initial is 0 or 3 or 12)
+        {
+            return (rest, initial switch { 0 => "k", 3 => "t", _ => "ch" });
+        }
+
+        if (withH)
+        {
+            // 놓는 "nonneun", 싫네 "sille".
+            return initial == 2 ? (final == 15 ? ("l", "l") : ("n", null)) : (rest, null);
+        }
+
+        var sound = Finals[final];
+        if (initial == 18 && sound is "k" or "t" or "p")
+        {
+            return ("", final is 22 or 23 ? "ch" : sound);
+        }
+
+        // ㄴ and ㄹ together are said ㄹㄹ: 신라 "silla", 설날 "seollal".
+        if ((sound == "n" && initial == 5) || (sound == "l" && initial is 2 or 5))
+        {
+            return ("l", "l");
+        }
+
+        // Stops before ㄴ or ㅁ are said through the nose: 합니다 "hamnida", 먹는 "meongneun", 있는 "inneun".
+        var nasal = sound switch { "k" => "ng", "t" => "n", "p" => "m", _ => sound };
+        if (initial is 2 or 6)
+        {
+            return (nasal, null);
+        }
+
+        // ㄹ after any other consonant is said ㄴ: 종로 "jongno", 국립 "gungnip".
+        return initial == 5 ? (nasal, "n") : (sound, null);
+    }
+
+    /// <summary>
+    /// NetEase Cloud Music's lyrics: word by word from its YRC when it has one, else its LRC lines. Without the credits
+    /// it opens with ("词：...", "Title - Artist"), and none for a song it marks as music without words. Its romaji
+    /// are not used: they come a syllable at a time ("ko n se i ki"), with no word breaks.
+    /// </summary>
+    public static IReadOnlyList<LyricLine> ParseNetease(string lrc, string yrc)
+    {
+        // Its words sometimes drop the space between two ("how" + "to"); its LRC line with the same words keeps it.
+        var spaced = lrc.Split('\n')
+            .Select(raw => Stamp().Replace(raw, "").Trim())
+            .Where(t => Letters(t).Length > 0)
+            .GroupBy(Letters)
+            .ToDictionary(g => g.Key, g => g.First());
+        var timed = yrc.Split('\n')
+            .Select(raw => YrcLine().Match(raw.TrimEnd('\r')))
+            .Where(m => m.Success)
+            .Select(m =>
+            {
+                var body = m.Groups[2].Value;
+                var marks = YrcWord().Matches(body);
+                var pieces = marks.Select((w, i) => (
+                    Start: long.Parse(w.Groups[1].Value, CultureInfo.InvariantCulture) / 1000.0,
+                    End: (long.Parse(w.Groups[1].Value, CultureInfo.InvariantCulture) + long.Parse(w.Groups[2].Value, CultureInfo.InvariantCulture)) / 1000.0,
+                    Text: body[(w.Index + w.Length)..(i + 1 < marks.Count ? marks[i + 1].Index : body.Length)]))
+                    .ToList();
+                var said = string.Concat(pieces.Select(p => p.Text));
+                var text = spaced.GetValueOrDefault(Letters(said)) ?? said;
+                return (Time: long.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) / 1000.0, Text: text, Pieces: (IEnumerable<(double, double, string)>?)Spaced(pieces, text));
+            })
+            .OrderBy(l => l.Time)
+            .ToList();
+        var lines = timed.Count > 0 ? FromLines(timed) : Parse(lrc);
+        return lines.Any(l => l.Text.Main.StartsWith("纯音乐，请欣赏", StringComparison.Ordinal))
+            ? []
+            : [.. lines.SkipWhile(l => l.Text.Main is "" or Instrumental || Credit().IsMatch(l.Text.Main))];
+    }
+
+    // The pieces with a space added after each one that ends a word in text; unchanged when they spell other words.
+    private static List<(double Start, double End, string Text)> Spaced(List<(double Start, double End, string Text)> pieces, string text)
+    {
+        var result = new List<(double Start, double End, string Text)>(pieces.Count);
+        var at = 0;
+        foreach (var piece in pieces)
+        {
+            foreach (var c in piece.Text.Where(c => !char.IsWhiteSpace(c)))
+            {
+                while (at < text.Length && char.IsWhiteSpace(text[at]))
+                {
+                    at++;
+                }
+
+                if (at == text.Length || text[at] != c)
+                {
+                    return pieces;
+                }
+
+                at++;
+            }
+
+            result.Add(at < text.Length && char.IsWhiteSpace(text[at]) && !piece.Text.EndsWith(' ') ? piece with { Text = piece.Text + " " } : piece);
+        }
+
+        return result;
+    }
+
+    [GeneratedRegex(@"^\[(\d+),\d+\](.*)$")]
+    private static partial Regex YrcLine();
+
+    [GeneratedRegex(@"\((\d+),(\d+),-?\d+\)")]
+    private static partial Regex YrcWord();
+
+    [GeneratedRegex(@"^[^:：]{1,20}[:：]|\s-\s")]
+    private static partial Regex Credit();
 
     /// <summary>
     /// The upload to show: of the timing most uploads for this recording agree on, the one with the most ad-libs.
@@ -436,7 +694,7 @@ public static partial class Lyrics
                 .OrderByDescending(s => s.Support)
                 // Of versions that keep the same time, one with each word's timing can be drawn word by word.
                 .ThenByDescending(s => s.Candidate.Lines.Count(l => l.Text.Words is not null) * 2 >= s.Candidate.Lines.Count(l => l.Text.Main != Instrumental))
-                .ThenBy(s => Rank(s.Candidate.Source, ["deezer", "ytmusic", "lrcred", "unison", "lrclib", "kugou"]))
+                .ThenBy(s => Rank(s.Candidate.Source, ["deezer", "ytmusic", "lrcred", "unison", "lrclib", "netease", "kugou"]))
                 .First().Candidate;
         }
 
@@ -445,7 +703,7 @@ public static partial class Lyrics
         var trusted = words.Any(w => w.Share >= 0.5) ? words.Where(w => w.Share >= 0.3).Select(w => w.Candidate) : usable;
         // Without agreement, lrclib first, since several of its uploads already agree on its pick; then lrc.red,
         // matched to the exact recording by its length. Unison's answers carry no length, so they come late.
-        return trusted.OrderBy(c => Rank(c.Source, ["lrclib", "lrcred", "deezer", "ytmusic", "unison", "kugou"])).FirstOrDefault();
+        return trusted.OrderBy(c => Rank(c.Source, ["lrclib", "lrcred", "deezer", "ytmusic", "unison", "netease", "kugou"])).FirstOrDefault();
 
         static int Rank(string source, string[] order) => Array.IndexOf(order, source) is >= 0 and var i ? i : order.Length;
     }
@@ -537,10 +795,39 @@ public static partial class Lyrics
             return new LyricText(Instrumental, "");
         }
 
+        // Chinese and Japanese write parentheses full width.
+        text = text.Replace('（', '(').Replace('）', ')');
         var adLib = string.Join(", ", Parentheses().Matches(text).Select(m => m.Groups[1].Value.Trim()));
         var main = ExtraSpace().Replace(Parentheses().Replace(text, " "), "").Trim();
         // Punctuation left over around a line of only ad-libs is not worth a line of its own.
         return new LyricText(adLib.Length > 0 && !main.Any(char.IsLetterOrDigit) ? "" : main, adLib);
+    }
+
+    /// <summary>
+    /// An instrumental break after each word-timed line whose last word ends 6 s or more before the next line, or the
+    /// song ends, so the sung line steps back instead of staying current through the music. Lines timed by their start
+    /// only have no known end and are left as they are; the 6 s keep short pauses between lines from flickering.
+    /// </summary>
+    public static IReadOnlyList<LyricLine> WithBreaks(IReadOnlyList<LyricLine> lines)
+    {
+        var result = new List<LyricLine>(lines.Count);
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            result.Add(line);
+            LyricWord[] timed = [.. line.Text.Words ?? [], .. line.Text.AdLibWords ?? []];
+            var next = i + 1 < lines.Count ? lines[i + 1] : null;
+            if (timed.Length > 0 && next?.Text.Main != Instrumental)
+            {
+                var end = timed.Max(w => w.End) + WordSettleSeconds;
+                if (next is null || next.Time - end >= 6)
+                {
+                    result.Add(new LyricLine(end, new LyricText(Instrumental, "")));
+                }
+            }
+        }
+
+        return result;
     }
 
     public static LyricsFrame FrameAt(IReadOnlyList<LyricLine> lines, double seconds)

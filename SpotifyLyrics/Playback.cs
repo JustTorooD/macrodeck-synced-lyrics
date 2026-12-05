@@ -14,6 +14,9 @@ public interface IPlaybackSource
 
     /// <summary>A short message for the widget when the source cannot be read, otherwise null.</summary>
     string? Problem { get; }
+
+    /// <summary>The song queued after this one, once known, so its lyrics can be fetched early; null when unknown.</summary>
+    Track? Next { get; }
 }
 
 public static class SongSources
@@ -36,6 +39,9 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
     private DateTimeOffset _mediaAt;
 
     public string? Problem { get; private set; }
+
+    // Windows shows only the song playing now.
+    public Track? Next => null;
 
     public async Task<Playback?> ReadAsync(CancellationToken token)
     {
