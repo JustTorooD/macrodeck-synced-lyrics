@@ -246,18 +246,31 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
             while (true)
             {
                 using var client = await listener.AcceptTcpClientAsync(token);
-                await using var stream = client.GetStream();
-                using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-                var requestLine = await reader.ReadLineAsync(token) ?? "";
-                var target = requestLine.Split(' ') is [_, var path, ..] ? path : "";
-                var isCallback = target.StartsWith("/callback", StringComparison.Ordinal);
-                var body = isCallback
-                    ? "<!doctype html><meta charset=utf-8><title>Synced Lyrics for Spotify</title><body style=\"font-family:sans-serif\"><p>Synced Lyrics for Spotify: you can close this tab and go back to Macro Deck.</p>"
-                    : "";
-                var head = isCallback ? "200 OK" : "404 Not Found";
-                var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 {head}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
-                await stream.WriteAsync(bytes, token);
-                if (isCallback)
+                var target = "";
+                try
+                {
+                    await using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                    var requestLine = await reader.ReadLineAsync(token) ?? "";
+                    target = requestLine.Split(' ') is [_, var path, ..] ? path : "";
+                    var body = target.StartsWith("/callback", StringComparison.Ordinal)
+                        ? "<!doctype html><meta charset=utf-8><title>Synced Lyrics for Spotify</title><body style=\"font-family:sans-serif\"><p>Synced Lyrics for Spotify: you can close this tab and go back to Macro Deck.</p>"
+                        : "";
+                    var head = body.Length > 0 ? "200 OK" : "404 Not Found";
+                    var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 {head}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
+                    await stream.WriteAsync(bytes, token);
+                }
+                // Browsers open extra connections and drop them; one breaking must not end the wait for the real callback.
+                // A callback already read still counts when only the thank-you page could not be sent.
+                catch (IOException) when (!target.StartsWith("/callback", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+                catch (IOException)
+                {
+                }
+
+                if (target.StartsWith("/callback", StringComparison.Ordinal))
                 {
                     var question = target.IndexOf('?');
                     return (question < 0 ? "" : target[(question + 1)..])
