@@ -53,6 +53,8 @@ public sealed class Checks
         var rightAd = new LyricsUpload("Song", "Art", 201, Lrc(1, 45, " (x)"));
         var fast = new LyricsUpload("Song", "Art", 200, Lrc(0.78, 45, " (x) (y)"));
         Eq(Lyrics.Best([fast, right, rightAd, fast with { Duration = 199 }, right with { Duration = 202 }], "Song", "Art", 200), rightAd);
+        // Copies of one upload count once: right and its copy at 202 s are one vote, rightAd the other.
+        Eq(Lyrics.BestWithVotes([fast, right, rightAd, fast with { Duration = 199 }, right with { Duration = 202 }], "Song", "Art", 200)?.Votes, 2);
         Eq(Lyrics.Best([new LyricsUpload("Song", "Art", 200, "no stamps")], "Song", "Art", 200), null);
 
         // Two uploads of an edit that disagree: the one under the player's own title, reaching the end, beats more lines.
@@ -90,6 +92,11 @@ public sealed class Checks
         Eq(Lyrics.Pick([C("kugou", early), C("deezer", []), C("lrclib", full)])?.Source, "lrclib"); // no agreement: lrclib first
         Eq(Lyrics.Pick([C("kugou", early)])?.Source, "kugou");                                      // a chosen single source is used
         Eq(Lyrics.Pick([C("deezer", []), C("lrclib", [])]), null);
+        // Each lrclib upload keeping the timing is a vote: four outweigh two sources sharing another edit's timing,
+        // as for "soak city (do it)"; a single upload does not.
+        IReadOnlyList<LyricLine> otherEdit = [.. full.Select(l => l with { Time = l.Time + 10 })];
+        Eq(Lyrics.Pick([C("kugou", otherEdit), C("ytmusic", otherEdit), new("lrclib", full, 4)])?.Source, "lrclib");
+        Eq(Lyrics.Pick([C("kugou", otherEdit), C("ytmusic", otherEdit), C("lrclib", full)])?.Source, "ytmusic");
         // No timing agreement: words decide. Another song's lyrics uploaded under a remix's title must lose.
         var remixWords = Lyrics.Parse("[00:02]first line of the song\n[00:06]second line of the song\n[00:10]third line of the song\n[00:14]fourth line goes here");
         var otherSong = Lyrics.Parse("[00:03]completely different words\n[00:30]nothing shared at all\n[00:40]another unrelated sentence");
@@ -161,6 +168,55 @@ public sealed class Checks
         Eq(string.Join("|", w!.Select(x => $"{x.Text}@{x.Start}-{x.End}")), "long@1-1.2|enough@1.2-1.8|now,@2-2.5");
         Eq(string.Join("|", Lyrics.Words([(1, 1.2, "long "), (1.8, 2, "(oh) "), (2, 2.5, "now")], "oh", adLib: true)!.Select(x => $"{x.Text}@{x.Start}")), "oh@1.8");
         Eq(string.Join("|", Lyrics.Words([(1, 1.2, "go"), (1.2, 1.4, "(yeah"), (1.4, 1.6, "ah)"), (1.6, 2, "(oh)")], "yeahah, oh", adLib: true)!.Select(x => x.Text)), "yeahah|oh");
+        // Chinese and Japanese, timed a character at a time with no spaces, give a word per character, punctuation kept on.
+        Eq(string.Join("|", Lyrics.Words([(1, 1.2, "故"), (1.2, 1.4, "事"), (1.4, 1.6, "的"), (1.6, 1.8, "花、")], "故事的花、")!.Select(x => x.Text)), "故|事|的|花、");
+        Eq(string.Join("|", Lyrics.Words([(1, 1.2, "夢"), (1.2, 1.4, "な"), (1.4, 1.6, "ら"), (1.6, 1.8, "ba ")], "夢ならba")!.Select(x => x.Text)), "夢|な|ら|ba");
+        // NetEase: credits dropped, the space its words leave out taken from the LRC line, and none for music without words.
+        var netease = Lyrics.ParseNetease(
+            "{\"t\":0,\"c\":[{\"tx\":\"作词: \"}]}\n[00:00.00]晴天 - 周杰伦\n[00:02.25]词：周杰伦\n[00:34.62]Show me how to love\n",
+            "{\"t\":0,\"c\":[{\"tx\":\"作词: \"}]}\n[33900,1740](33900,330,0)Show (34230,390,0)me (34620,120,0)how(34740,0,0)to (34740,900,0)love\r\n");
+        Eq(netease.Count, 1);
+        Eq(string.Join("|", netease[0].Text.Words!.Select(w => $"{w.Text}@{w.Start}")), "Show@33.9|me@34.23|how@34.62|to@34.74|love@34.74");
+        Eq(string.Join("|", Lyrics.ParseNetease("[00:00.00]词：周杰伦\n[00:00.00]\n[00:25.24]这一路上走走停停\n[00:30.00]Verse: two", "").Select(l => l.Text.Main)), "这一路上走走停停|Verse: two");
+        Eq(Lyrics.ParseNetease("[00:00.00]纯音乐，请欣赏", "").Count, 0);
+        // Romaji in parentheses under nearly every line is a reading, not an ad-lib; an English ad-lib now and then stays.
+        // It becomes the line's reading, also when the upload wrote it over the line's own closing parenthesis.
+        var readings = Lyrics.Parse("[00:01.00]ゆびきり (Yubikiri)\n[00:02.00]はりでも Monday (Hari demo Monday)\n[00:03.00]へい\n[00:04.00]しぬのがいいわ（しぬのがいいわ (Shinu no ga ii wa (shinu no ga ii wa))");
+        Eq(string.Join("|", readings.Select(l => l.Text.Main + "/" + l.Text.AdLib + "/" + l.Text.Reading)), "ゆびきり//Yubikiri|はりでも Monday//Hari demo Monday|へい//|しぬのがいいわ/しぬのがいいわ/Shinu no ga ii wa (shinu no ga ii wa)");
+        Eq(string.Join("|", Lyrics.Romanized(readings).Select(l => l.Text.Main + "/" + l.Text.AdLib)), "Yubikiri/|Hari demo Monday/|へい/|Shinu no ga ii wa/shinu no ga ii wa");
+        Eq(string.Join("|", Lyrics.Parse("[00:01.00]ゆびきり (yeah)\n[00:02.00]はりでも\n[00:03.00]へい").Select(l => l.Text.AdLib + "/" + l.Text.Reading)), "yeah/|/|/");
+        // An echo under every line is too short to read the line: it stays an ad-lib.
+        Eq(string.Join("|", Lyrics.Parse("[00:01.00]しぬのがいいわ (yeah)\n[00:02.00]はりでもいいわ (oh)").Select(l => l.Text.AdLib + "/" + l.Text.Reading)), "yeah/|oh/");
+        // The original title only when it is in another script and clearly the closest of the artist's recordings.
+        Eq(Lyrics.OriginalTitle("Shinunoga E-Wa", [("Be Alright", 400), ("死ぬのがいいわ", 73)]), "死ぬのがいいわ");
+        Eq(Lyrics.OriginalTitle("Blinding Lights", [("Nothing Without You", 100)]), "Blinding Lights");
+        Eq(Lyrics.OriginalTitle("Don't Start Now", [("Don’t Start Now", 50)]), "Don't Start Now");
+        Eq(Lyrics.OriginalTitle("Lemon", [("馬と鹿", 300), ("感電", 400)]), "Lemon");
+        Eq(Lyrics.OriginalTitle("Lemon", [("Lemon", 20), ("レモン", 50)]), "Lemon");
+        // Korean is spelled out by rule, word timing kept; a final consonant carries over to a syllable starting with a vowel.
+        Eq(Lyrics.Hangul("사랑해 (oh) 영어"), "saranghae (oh) yeongeo");
+        Eq(Lyrics.Hangul("먹어"), "meogeo");
+        // Where two syllables meet, as said: nasal stops, ㄴ with ㄹ, ㄹ turned ㄴ, ㅎ, ㄷ/ㅌ before 이, silent ㅎ, double finals.
+        Eq(string.Join(" ", new[] { "감사합니다", "먹는", "있는", "신라", "설날", "종로", "국립", "좋다", "많고", "축하해", "같이", "굳이", "좋아", "괜찮아", "싫어", "없어", "읽어", "놓는" }.Select(Lyrics.Hangul)),
+            "gamsahamnida meongneun inneun silla seollal jongno gungnip jota manko chukahae gachi guji joa gwaenchana sireo eopseo ilgeo nonneun");
+        var korean = Lyrics.Romanized([new LyricLine(1, new LyricText("사랑해", "", [new LyricWord(1, 2, "사랑해")]))]);
+        Eq(korean[0].Text.Main + "/" + korean[0].Text.Words![0].Text, "saranghae/saranghae");
+        // A word-timed line steps back for a break of 6 s or more after its last word, and after the last line; a short
+        // pause, a break the lyrics already mark, and a line without word timing are left alone.
+        LyricLine Sung(double at, double end) => new(at, new LyricText("go", "", [new LyricWord(at, end, "go")]));
+        var breaks = Lyrics.WithBreaks([Sung(1, 2), Sung(5, 6), Sung(20, 21), new(30, new LyricText(Lyrics.Instrumental, "")), new(40, new LyricText("plain", "")), Sung(41, 42)]);
+        Eq(string.Join("|", breaks.Select(l => FormattableString.Invariant($"{l.Time}{(l.Text.Main == Lyrics.Instrumental ? "~" : "")}"))), "1|5|6.3~|20|30~|40|41|42.3~");
+        // Readings come over from another source's line with the same words, whatever its spacing or punctuation.
+        var borrowed = Lyrics.BorrowReadings([new(1, new LyricText("夢ならば", "")), new(2, new LyricText("未だに", ""))], [[new(9, new LyricText("夢 ならば。", "", Reading: "yu me na ra ba"))]]);
+        Eq(string.Join("|", borrowed.Select(l => l.Text.Reading)), "yu me na ra ba|");
+        // The server reads Chinese lines in pinyin, ad-libs and full-width punctuation included; a line with its own
+        // reading keeps it, and a song with kana is Japanese and keeps its lines.
+        var pinyin = new LyricsServer.Pinyin(new Dictionary<char, string> { ['我'] = "wǒ", ['爱'] = "ài", ['你'] = "nǐ" });
+        var chinese = pinyin.Fill([new(1, new LyricText("我爱你，baby", "爱你")), new(2, new LyricText("你", "", Reading: "ni")), new(3, new LyricText("oh", ""))]);
+        Eq(string.Join("|", chinese.Select(l => l.Text.Reading)), "wǒ ài nǐ, baby (ài nǐ)|ni|");
+        Eq(pinyin.Fill([new(1, new LyricText("我", "")), new(2, new LyricText("あい", ""))])[0].Text.Reading, "");
+        // A line that opens with a quote timed on its own.
+        Eq(string.Join("|", Lyrics.Words([(1, 1.1, "\""), (1.1, 1.5, "Goodnight"), (1.5, 1.6, "\" "), (1.6, 2, "you")], "\"Goodnight\" you")!.Select(x => x.Text)), "Goodnight\"|you");
         Eq(Lyrics.Words([(1, 2, "other ")], "long enough"), null);
         Eq(Lyrics.Words([(1, 2, "Yeah"), (2, 3, "!")], "Yeah!")?.Count, 1);
         Eq(Lyrics.Words([(1, 1.5, "Lyin' "), (1.5, 2, "****")], "Lyin' ****")?.Count, 2);
@@ -303,6 +359,47 @@ public sealed class Checks
                 var read = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeReader.Read(bytes);
                 Eq(read.Succeeded ? "" : read.Error?.ToString(), "");
                 Eq(bytes.Length < 56 * 1024, true);
+            }
+        }
+
+        // The lyrics server saves a song once, never one without a length (it matches every version, so one user could
+        // fill it with another version's lyrics), and a fix by hand applies within 3 s of its length only.
+        {
+            var data = Directory.CreateTempSubdirectory().FullName;
+            try
+            {
+                var fetches = 0;
+                var complete = true;
+                var server = new LyricsServer.LyricsStore(data, (_, _, _) =>
+                {
+                    fetches++;
+                    return Task.FromResult((Lyrics.Parse("[00:01.00]fetched"), complete));
+                }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+                var played = new Track("Song", "Artist", "", TimeSpan.FromSeconds(100));
+                await server.GetAsync(played, LyricsChoices.Auto, CancellationToken.None);
+                await server.GetAsync(played, LyricsChoices.Auto, CancellationToken.None);
+                Eq(fetches, 1);
+                await server.GetAsync(played with { Duration = TimeSpan.Zero }, LyricsChoices.Auto, CancellationToken.None);
+                await server.GetAsync(played with { Duration = TimeSpan.Zero }, LyricsChoices.Auto, CancellationToken.None);
+                Eq(fetches, 3);
+                // Nor a pick made while a source did not answer.
+                complete = false;
+                await server.GetAsync(played with { Duration = TimeSpan.FromSeconds(200) }, LyricsChoices.Auto, CancellationToken.None);
+                Eq((await server.GetAsync(played with { Duration = TimeSpan.FromSeconds(200) }, LyricsChoices.Auto, CancellationToken.None)).Complete, false);
+                Eq(fetches, 5);
+                File.WriteAllText(Path.Combine(data, "overrides.json"), """[{"title":"Song","artist":"Artist","duration":100,"lyrics":"[00:01.00]fixed"}]""");
+                Eq((await server.GetAsync(played with { Duration = TimeSpan.FromSeconds(102) }, LyricsChoices.Auto, CancellationToken.None)).Lines[0].Text.Main, "fixed");
+                Eq((await server.GetAsync(played with { Duration = TimeSpan.FromSeconds(105) }, LyricsChoices.Auto, CancellationToken.None)).Lines[0].Text.Main, "fetched");
+                // A fix in TTML keeps each word's timing.
+                File.WriteAllText(Path.Combine(data, "overrides.json"), """[{"title":"Song","artist":"Artist","duration":0,"lyrics":"<tt><body><div><p begin=\"1.0\"><span begin=\"1.0\" end=\"1.4\">fixed</span> <span begin=\"1.4\" end=\"2\">words</span></p></div></body></tt>"}]""");
+                Eq((await server.GetAsync(played, LyricsChoices.Auto, CancellationToken.None)).Lines[0].Text.Words?.Count, 2);
+                // Two fixes for one song, their lengths a second apart: the newer one is served.
+                File.WriteAllText(Path.Combine(data, "overrides.json"), """[{"title":"Song","artist":"Artist","duration":100.4,"lyrics":"[00:01.00]older"},{"title":"Song","artist":"Artist","duration":101.2,"lyrics":"[00:01.00]newer"}]""");
+                Eq((await server.GetAsync(played, LyricsChoices.Auto, CancellationToken.None)).Lines[0].Text.Main, "newer");
+            }
+            finally
+            {
+                Directory.Delete(data, recursive: true);
             }
         }
 

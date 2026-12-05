@@ -22,4 +22,10 @@
         <ProjectReference Include="..\SpotifyLyrics\SpotifyLyrics.csproj" />
     </ItemGroup>
 
+    <!-- The lyrics server's saved songs, checked without the web server around them. -->
+    <ItemGroup>
+        <Compile Include="..\LyricsServer\LyricsStore.cs" Link="Server\LyricsStore.cs" />
+        <Compile Include="..\LyricsServer\Pinyin.cs" Link="Server\Pinyin.cs" />
+    </ItemGroup>
+
 </Project>

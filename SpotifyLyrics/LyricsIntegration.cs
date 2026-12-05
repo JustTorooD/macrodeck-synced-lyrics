@@ -43,6 +43,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string WordSyncKey = "wordSync";
     private const string TextColorKey = "textColor";
     private const string DelayKey = "lyricsDelay";
+    private const string RomanizeKey = "romanize";
+
+    // Macro Deck's own key: it runs the actions stored there when the tile is pressed, as for a button.
+    private const string FlowsKey = "flows";
 
     private static readonly LyricsFrame Sample = new(
         LyricText.Empty, new("Previous line", ""), new("Current line", "ad-lib"), new("Next line", ""), 1);
@@ -54,6 +58,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private readonly SpotifyAccount _account;
     private readonly SpotifyPlayback _spotify;
     private readonly Dictionary<string, LyricsEngine> _engines = [];
+
+    // Which engine each placed tile shows, so a press on a tile reports that tile's song.
+    private readonly Dictionary<Guid, LyricsEngine> _widgetEngines = [];
     private LyricsEngine? _lastEngine;
     private readonly Lock _enginesGate = new();
 
@@ -63,16 +70,17 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     public LyricsIntegration(ILogger<LyricsIntegration> logger)
     {
         _logger = logger;
-        _lyrics = new LyricsSources(logger);
+        _lyrics = new LyricsSources(logger) { Server = LyricsSources.DefaultServer };
         _windows = new WindowsPlayback(logger);
         _variables = new LyricsVariables(logger);
         _account = new SpotifyAccount(logger);
         _spotify = new SpotifyPlayback(_account, logger);
+        Actions = [new ReportAction(this)];
     }
 
     public string ProviderName => "Synced Lyrics for Spotify";
 
-    public IReadOnlyList<IActionDefinition> Actions { get; } = [];
+    public IReadOnlyList<IActionDefinition> Actions { get; }
 
     public IReadOnlyList<UiSurfaceDeclaration> Surfaces { get; } =
     [
@@ -100,10 +108,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                       "backgroundColor":{"type":"string"},"border":{"type":"object"},
                       "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},
                       "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},
-                      "lyricsDelay":{"type":"number"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
+                      "lyricsDelay":{"type":"number"},"romanize":{"type":"boolean"},"flows":{"type":"array"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
                     """,
                 HasConfiguration: true)
             {
+                // Short, long and double press run the user's own actions, as on a button: "Report wrong lyrics" among them.
+                SupportsFlows = true,
                 AppearanceProperties = [WidgetAppearanceProperty.BackgroundColor, WidgetAppearanceProperty.Font],
             },
             cancellationToken);
@@ -120,6 +130,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             }
 
             _engines.Clear();
+            _widgetEngines.Clear();
         }
 
         _spotify.Dispose();
@@ -149,7 +160,59 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         }
 
         var engine = EngineFor(UiWidgetSurface.Data(surface));
+        if (UiWidgetSurface.WidgetId(surface) is { } widget)
+        {
+            lock (_enginesGate)
+            {
+                _widgetEngines[widget] = engine;
+            }
+        }
+
         return Task.FromResult<IUiSession?>(new ViewSession(new UiView(surface, Tile(surface, () => engine.Frame.Value)), engine, null));
+    }
+
+    // The song of the tile pressed; from a button, of the tile opened last, else of any tile showing lyrics.
+    private async Task<ActionResult> ReportAsync(string? pressed, CancellationToken token)
+    {
+        LyricsEngine? engine;
+        lock (_enginesGate)
+        {
+            var own = Guid.TryParse(pressed, out var widget) && _widgetEngines.TryGetValue(widget, out var shown) && _engines.ContainsValue(shown) ? shown : null;
+            engine = _engines.Values.Prepend(_lastEngine).Prepend(own).FirstOrDefault(e => e?.Playing is not null);
+        }
+
+        if (engine?.Playing is not { } track)
+        {
+            return ActionResult.Failed(ActionErrorCodes.NotFound, LocalizedText.FromLiteral("No song is showing lyrics."));
+        }
+
+        try
+        {
+            await _lyrics.ReportAsync(track, engine.Choice, token);
+            return ActionResult.Success();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+        {
+            _logger.LogInformation(ex, "The report of wrong lyrics was not sent");
+            return ActionResult.Failed(ActionErrorCodes.Unavailable, LocalizedText.FromLiteral("The lyrics server did not take the report; try again later."));
+        }
+    }
+
+    // A button that reports the song playing now. Its id is saved in users' buttons: never rename it.
+    private sealed class ReportAction(LyricsIntegration owner) : IActionDefinition, IActionExecutor
+    {
+        public string Id => "report-wrong-lyrics";
+
+        public LocalizedText Name => LocalizedText.FromLiteral("Report wrong lyrics");
+
+        public LocalizedText Description => LocalizedText.FromLiteral(
+            "Tells the lyrics server that the song playing now has wrong lyrics, so they can be fixed for everyone.");
+
+        public IReadOnlyList<ActionParameter> Parameters => [];
+
+        public IActionExecutor CreateExecutor() => this;
+
+        public Task<ActionResult> ExecuteAsync(ActionExecutionContext context) => owner.ReportAsync(context.OwnerWidgetId, context.CancellationToken);
     }
 
     // Widgets with the same song and lyrics sources share one engine, so they show the same line at the same time.
@@ -158,22 +221,27 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var song = SongSources.Read(ReadString(data, SongSourceKey));
         var choice = LyricsChoices.Read(ReadString(data, LyricsSourceKey));
         var delay = ReadDelay(data);
+        var romanize = ReadBool(data, RomanizeKey, false);
         lock (_enginesGate)
         {
             // The delay is part of the key: widgets set to different delays cannot share one timing.
-            var key = FormattableString.Invariant($"{song}|{choice}|{delay}");
+            var key = FormattableString.Invariant($"{song}|{choice}|{delay}|{romanize}");
 
             // Every delay tried makes an engine; ones no widget uses any more would pile up until Macro Deck closes.
             foreach (var (oldKey, old) in _engines.Where(e => e.Key != key && e.Value != _lastEngine && e.Value.Idle).ToList())
             {
                 old.Dispose();
                 _engines.Remove(oldKey);
+                foreach (var tile in _widgetEngines.Where(t => t.Value == old).Select(t => t.Key).ToList())
+                {
+                    _widgetEngines.Remove(tile);
+                }
             }
 
             if (!_engines.TryGetValue(key, out var engine))
             {
                 IPlaybackSource source = song == SongSources.Spotify ? _spotify : _windows;
-                _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables);
+                _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables, romanize);
             }
 
             // A changed setting can land on another engine; it picks up the song the widget was showing.
@@ -198,6 +266,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var wordSync = new UiState<bool>(ReadBool(data, WordSyncKey, true));
         var textColor = new UiState<string>(ReadString(data, TextColorKey) ?? "");
         var delay = new UiState<double>(ReadDelay(data));
+        var romanize = new UiState<bool>(ReadBool(data, RomanizeKey, false));
+        var flows = new UiState<JsonElement>(data.ValueKind == JsonValueKind.Object && data.TryGetProperty(FlowsKey, out var stored)
+            ? stored.Clone()
+            : JsonDocument.Parse("[]").RootElement.Clone());
         var appearance = UiWidgetAppearance.Read(data);
         var font = new UiState<string>(appearance.FontFaceId ?? "");
         var fontSize = new UiState<double>(appearance.FontSize is > 0 and var size ? size : 14);
@@ -305,6 +377,13 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     },
                     new UiBooleanInput
                     {
+                        Key = RomanizeKey,
+                        Label = "Romanization",
+                        Description = "Show Japanese lines in romaji when the lyrics source has them, and Korean in Latin letters.",
+                        Binding = Bind.To(romanize),
+                    },
+                    new UiBooleanInput
+                    {
                         Key = WordSyncKey,
                         Label = "Word by word",
                         Description = "When the lyrics time each word, light up and grow each word as it is sung.",
@@ -405,6 +484,13 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                             UiOption.Of("right", LocalizedText.FromLiteral("Right")),
                         ]),
                         Binding = Bind.To(textAlign),
+                    },
+                    new UiActionsListEditor
+                    {
+                        Key = FlowsKey,
+                        Label = "Press actions",
+                        CanRun = UiValue.Of(true),
+                        Binding = Bind.To(flows),
                     },
                 ],
             },
@@ -733,7 +819,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 // as wrapped lines do and never move; a growing word reaches up over the row's top for a moment.
                 Align = UiComponentAlignments.End,
                 MainSize = fontSize * 1.15,
-                Gap = fontSize * 0.3,
+                // Chinese and Japanese put no space between words, so their characters sit side by side.
+                Gap = UiSize.From(() => UiLength.OfBasis(Items().Any(w => Lyrics.IsCjk(w.Text[0])) ? 0 : fontSize * 0.3)),
                 Children =
                 [
                     .. look.Align == UiComponentAlignments.Start ? [] : new[] { SpareRun("sa") },

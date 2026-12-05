@@ -1,0 +1,86 @@
+using System.Threading.RateLimiting;
+using LyricsServer;
+using SpotifyLyrics;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // Per user: a widget asks once per song, so 30 a minute is far more than playing music needs, and keeps the
+    // server from being used to flood the lyrics sources. Cloudflare's tunnel is the only way in, and it names the user.
+    options.AddPolicy("perUser", http => RateLimitPartition.GetFixedWindowLimiter(
+        User(http), _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
+    // A report is a button press about a song heard: a few an hour is plenty, and keeps the file readable.
+    options.AddPolicy("reports", http => RateLimitPartition.GetFixedWindowLimiter(
+        User(http), _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromHours(1) }));
+
+    static string User(HttpContext http) =>
+        http.Request.Headers["CF-Connecting-IP"].FirstOrDefault() ?? http.Connection.RemoteIpAddress?.ToString() ?? "";
+});
+
+var app = builder.Build();
+app.UseRateLimiter();
+
+var data = Environment.GetEnvironmentVariable("LYRICS_DATA") ?? "/data";
+var store = new LyricsStore(data, new LyricsSources(app.Logger) { LookUpOriginalNames = true }.FetchFromSourcesAsync, app.Logger);
+_ = store.PruneForeverAsync(app.Lifetime.ApplicationStopping);
+var pinyin = Pinyin.Load(Path.Combine(AppContext.BaseDirectory, "pinyin.txt"));
+var reports = new Reports(Path.Combine(data, "reports.jsonl"));
+
+app.MapGet("/health", () => "ok");
+
+// The picked lines for a song, as the plugin saves them; 404 when no source has synced lyrics, 502 when none answered.
+// No album: it changes what lrcmux answers but is not part of the saved song's key, so a wrong one sent on purpose would
+// fill everyone's copy of the song with another album's lyrics.
+app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? artist, double? duration, string? choice, CancellationToken token) =>
+{
+    if (!Valid(title, artist, duration))
+    {
+        return Results.BadRequest();
+    }
+
+    var track = new Track(title!, artist!, "", TimeSpan.FromSeconds(duration ?? 0));
+    try
+    {
+        var (lines, complete) = await store.GetAsync(track, LyricsChoices.Read(choice), token);
+        if (!complete)
+        {
+            // Picked while a source did not answer: the plugin shows it but does not save it.
+            response.Headers.CacheControl = "no-store";
+        }
+
+        return lines.Count > 0 ? Results.Ok(pinyin.Fill(lines)) : Results.NotFound();
+    }
+    catch (HttpRequestException)
+    {
+        return Results.StatusCode(StatusCodes.Status502BadGateway);
+    }
+}).RequireRateLimiting("perUser");
+
+// A song a user marked as having wrong lyrics, for the owner to fix in overrides.json; nothing changes until then.
+app.MapPost("/v1/report", async (string? title, string? artist, double? duration, string? choice) =>
+{
+    if (!Valid(title, artist, duration))
+    {
+        return Results.BadRequest();
+    }
+
+    if (!await reports.AddAsync(new Report(DateTimeOffset.UtcNow, title!, artist!, duration, LyricsChoices.Read(choice))))
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
+    app.Logger.LogInformation("Wrong lyrics reported: {Artist} - {Title}", artist, title);
+    return Results.NoContent();
+}).RequireRateLimiting("reports");
+
+// A long random token, or no admin page: a guessable one would let anyone change every user's lyrics.
+if (Environment.GetEnvironmentVariable("ADMIN_TOKEN") is { Length: >= 32 } adminToken)
+{
+    app.MapAdmin(adminToken, data, reports, store);
+}
+
+app.Run();
+
+static bool Valid(string? title, string? artist, double? duration) =>
+    title is { Length: > 0 and <= 300 } && artist is { Length: > 0 and <= 300 } && duration is null or (>= 0 and <= 7200);

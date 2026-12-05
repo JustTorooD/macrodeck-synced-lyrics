@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+    <!-- The plugin's lyrics server: the same source comparison as the plugin, shared by every user. -->
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <InvariantGlobalization>true</InvariantGlobalization>
+    </PropertyGroup>
+
+    <!-- The plugin's own lyrics code, so the server picks exactly as the plugin would. -->
+    <ItemGroup>
+        <Compile Include="..\SpotifyLyrics\Lyrics.cs" Link="Shared\Lyrics.cs" />
+        <Compile Include="..\SpotifyLyrics\LyricsSources.cs" Link="Shared\LyricsSources.cs" />
+        <Compile Include="..\SpotifyLyrics\LyricsCache.cs" Link="Shared\LyricsCache.cs" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <None Include="pinyin.txt" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="admin.html" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <!-- LyricsCache's storage interface; the server keeps its own files instead. -->
+    <ItemGroup>
+        <PackageReference Include="MacroDeck.Sdk" Version="3.1.0" />
+    </ItemGroup>
+
+</Project>

@@ -19,8 +19,22 @@ SpotifyLyrics/
   LyricsVariables.cs      the synced_lyrics_* variables
   Playback.cs, Spotify.cs the song sources: Windows media controls, Spotify Web API
 SpotifyLyrics.Tests/
-  Checks.cs               one NUnit test that runs every check, including the update size limit
+  Checks.cs               one NUnit test that runs every check, including the update size limit; it also compiles
+                          LyricsServer/LyricsStore.cs to check what the server saves
+LyricsServer/             lyrics.solotoro.dev: the same comparison for every user, built from the plugin's own
+                          Lyrics.cs, LyricsSources.cs and LyricsCache.cs; overrides.json in its data folder fixes a song,
+                          reports.jsonl there lists songs users reported as wrong; Pinyin.cs adds Chinese readings from
+                          pinyin.txt (Unicode's Unihan data, its licence notice at the top) to every answer
+                          Admin.cs and admin.html: the owner's page at /admin for reports and fixes (LRC or TTML, for
+                          songs added by Spotify link, read from open.spotify.com's public page), only when
+                          /opt/synced-lyrics/admin.env on the VPS sets ADMIN_TOKEN; never commit or print that token
 ```
+
+The plugin asks the server first and falls back to the sources. After a change to those three files, redeploy the
+server too (on the VPS, in `/opt/synced-lyrics/src`: `docker compose -f LyricsServer/compose.yaml up -d --build`), or
+the server and the plugin pick differently. A change to `LyricsCache.Format` also starts the server's saved songs over.
+Only the server sets `LookUpOriginalNames`: MusicBrainz allows one request a second per address, which every plugin
+asking on its own would break.
 
 Upstream SDK docs:
 [Macro Deck 3 plugin development](https://github.com/Macro-Deck-App/Macro-Deck-3/tree/main/docs/plugin-development).

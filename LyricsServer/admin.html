@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Synced Lyrics server</title>
+<style>
+  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 65%, transparent); }
+  * { box-sizing: border-box; }
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 24px 20px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 32px 0 8px; }
+  p { margin: 0 0 12px; }
+  .soft { color: var(--soft); }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--line); padding: 8px 10px 8px 0; text-align: left; vertical-align: top; }
+  th { font-size: 13px; font-weight: 600; color: var(--soft); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.actions { white-space: nowrap; text-align: right; }
+  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; min-height: 32px; }
+  button.primary { background: #1f7a52; border-color: #1f7a52; color: #fff; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #2d9d6b; outline-offset: 2px; }
+  input, textarea { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
+  textarea { font-family: ui-monospace, monospace; font-size: 13px; min-height: 280px; }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+  .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+  .row > div { flex: 1 1 200px; }
+  #status { min-height: 1.5em; margin: 12px 0; }
+  #status.error { color: #c0392b; }
+  dialog { border: 1px solid var(--line); border-radius: 10px; width: min(720px, 94vw); padding: 20px; color: inherit; background: Canvas; }
+  dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+  .empty { color: var(--soft); padding: 12px 0; }
+</style>
+</head>
+<body>
+<h1>Synced Lyrics server</h1>
+<p class="soft" id="stats">Sign in to see reports and fixes.</p>
+
+<form id="signin" class="row" autocomplete="off">
+  <div>
+    <label for="token">Admin token</label>
+    <input id="token" type="password" required>
+  </div>
+  <button class="primary" type="submit">Sign in</button>
+</form>
+
+<div id="status" role="status" aria-live="polite"></div>
+
+<main id="main" hidden>
+  <div class="row"><button type="button" id="refresh">Refresh</button><button type="button" id="signout">Sign out</button></div>
+
+  <h2>Reported songs</h2>
+  <p class="soft">Fix replaces the song's lyrics for everyone with LRC you paste. Forget saved drops the server's copy, so the next play asks the sources again. Dismiss removes the reports.</p>
+  <table>
+    <thead><tr><th>Song</th><th>Artist</th><th class="num">Length</th><th>Source</th><th class="num">Reports</th><th>Last report</th><th></th></tr></thead>
+    <tbody id="reports"></tbody>
+  </table>
+
+  <h2>Fixes</h2>
+  <p class="soft">Songs whose lyrics come from overrides.json instead of the sources. Users who saved the old lyrics keep them for up to 30 days, unless they reported the song.</p>
+  <table>
+    <thead><tr><th>Song</th><th>Artist</th><th class="num">Length</th><th class="num">Lines</th><th>Timing</th><th></th></tr></thead>
+    <tbody id="fixes"></tbody>
+  </table>
+  <p><button type="button" id="newfix">Add a fix</button></p>
+</main>
+
+<dialog id="fixer" aria-labelledby="fixtitle">
+  <form id="fixform" method="dialog">
+    <h2 id="fixtitle" style="margin-top:0">Fix lyrics</h2>
+    <p class="soft">The same lyrics go to every song in the list: the album and single version of a track, its remaster, its clean version.</p>
+    <table>
+      <thead><tr><th>Song</th><th>Artist</th><th class="num">Length</th><th></th></tr></thead>
+      <tbody id="fsongs"></tbody>
+    </table>
+
+    <label for="flinks">Add songs from Spotify links, one per line</label>
+    <div class="row">
+      <div><textarea id="flinks" spellcheck="false" style="min-height:64px" placeholder="https://open.spotify.com/track/..."></textarea></div>
+      <button type="button" id="faddlinks">Add from links</button>
+    </div>
+
+    <details>
+      <summary class="soft" style="margin-top:12px;cursor:pointer">Add a song by hand</summary>
+      <div class="row">
+        <div><label for="ftitle">Title</label><input id="ftitle" maxlength="300"></div>
+        <div><label for="fartist">Artist</label><input id="fartist" maxlength="300"></div>
+        <div style="flex:0 1 140px"><label for="fduration">Length (seconds)</label><input id="fduration" type="number" min="0" max="7200" step="0.001"></div>
+        <button type="button" id="faddsong">Add</button>
+      </div>
+      <p class="soft">Title and artist as Spotify shows them. A length of 0 fixes every version of the song.</p>
+    </details>
+
+    <label for="ffile">Lyrics file (TTML or LRC)</label>
+    <input id="ffile" type="file" accept=".ttml,.xml,.lrc,.txt">
+    <label for="flyrics">Or paste them</label>
+    <textarea id="flyrics" required spellcheck="false" placeholder="[00:12.34]First line&#10;[00:15.67]Second line&#10;&#10;or a TTML document, &lt;tt ...&gt;"></textarea>
+    <p class="soft">TTML, as Apple Music's lyrics, keeps each word's timing, so the widget can draw them word by word.</p>
+    <div class="row" style="justify-content:end">
+      <button type="button" id="fixcancel">Cancel</button>
+      <button class="primary" type="submit">Save fix</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+let token = sessionStorage.getItem("adminToken") || "";
+
+function say(text, error = false) {
+  $("status").textContent = text;
+  $("status").className = error ? "error" : "";
+}
+
+async function api(path, body) {
+  const response = await fetch("/admin/api/" + path, {
+    method: body ? "POST" : "GET",
+    headers: { "Authorization": "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (response.status === 401) { signOut(); throw new Error("Wrong token."); }
+  if (!response.ok) { throw new Error((await response.text()) || "The server answered " + response.status + "."); }
+  return response.status === 204 ? null : response.json();
+}
+
+const length = s => s ? Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0") : "any";
+const when = iso => new Date(iso).toLocaleString();
+
+function cell(row, text, className) {
+  const td = row.insertCell();
+  td.textContent = text;
+  if (className) td.className = className;
+  return td;
+}
+
+function button(td, text, action) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = text;
+  b.addEventListener("click", action);
+  td.append(b, " ");
+}
+
+function empty(body, columns, text) {
+  const td = body.insertRow().insertCell();
+  td.colSpan = columns;
+  td.className = "empty";
+  td.textContent = text;
+}
+
+async function act(path, song, done) {
+  try {
+    await api(path, { title: song.title, artist: song.artist, duration: song.duration, choice: song.choice });
+    say(done);
+    await load();
+  } catch (e) { say(e.message, true); }
+}
+
+async function load() {
+  const state = await api("state");
+  $("stats").textContent = state.saved.songs + " songs saved on the server, " + (state.saved.bytes / 1048576).toFixed(1) + " MB.";
+
+  const reports = $("reports");
+  reports.replaceChildren();
+  if (state.reports.length === 0) empty(reports, 7, "No reports.");
+  for (const r of state.reports) {
+    const row = reports.insertRow();
+    cell(row, r.title); cell(row, r.artist); cell(row, length(r.duration), "num"); cell(row, r.choice);
+    cell(row, r.count, "num"); cell(row, when(r.last));
+    const td = cell(row, "", "actions");
+    button(td, "Fix…", () => openFixer(r));
+    button(td, "Forget saved", () => act("forget", r, "Forgot the saved lyrics of " + r.title + "."));
+    button(td, "Dismiss", () => act("dismiss", r, "Dismissed the reports of " + r.title + "."));
+  }
+
+  const fixes = $("fixes");
+  fixes.replaceChildren();
+  if (state.fixes.length === 0) empty(fixes, 6, "No fixes.");
+  for (const f of state.fixes) {
+    const row = fixes.insertRow();
+    cell(row, f.title); cell(row, f.artist); cell(row, length(f.duration), "num"); cell(row, f.lines, "num");
+    cell(row, f.words ? "Word by word" : "By line");
+    const td = cell(row, "", "actions");
+    button(td, "Remove", () => {
+      if (confirm("Remove the fix for " + f.title + "? The sources' lyrics come back.")) act("unfix", f, "Removed the fix for " + f.title + ".");
+    });
+  }
+}
+
+// The songs the fix being written goes to.
+let songs = [];
+
+function showSongs() {
+  const body = $("fsongs");
+  body.replaceChildren();
+  if (songs.length === 0) empty(body, 4, "No songs yet: add them from Spotify links or by hand.");
+  songs.forEach((s, i) => {
+    const row = body.insertRow();
+    cell(row, s.title); cell(row, s.artist); cell(row, length(s.duration), "num");
+    button(cell(row, "", "actions"), "Remove", () => { songs.splice(i, 1); showSongs(); });
+  });
+}
+
+function addSong(song) {
+  if (!songs.some(s => s.title === song.title && s.artist === song.artist && Math.abs(s.duration - song.duration) <= 3)) songs.push(song);
+  showSongs();
+}
+
+function openFixer(song) {
+  songs = song ? [{ title: song.title, artist: song.artist, duration: song.duration ?? 0 }] : [];
+  for (const id of ["ftitle", "fartist", "fduration", "flinks", "flyrics", "ffile"]) $(id).value = "";
+  showSongs();
+  $("fixer").showModal();
+}
+
+$("faddlinks").addEventListener("click", async () => {
+  const links = $("flinks").value.split(/\s+/).filter(Boolean);
+  const failed = [];
+  for (const link of links) {
+    try { addSong(await api("spotify?url=" + encodeURIComponent(link))); }
+    catch (e) { failed.push(link + ": " + e.message); }
+  }
+  $("flinks").value = failed.map(f => f.split(": ")[0]).join("\n");
+  say(failed.length ? "Not added: " + failed.join(" ") : "Added " + links.length + " song" + (links.length === 1 ? "" : "s") + ".", failed.length > 0);
+});
+
+$("faddsong").addEventListener("click", () => {
+  const title = $("ftitle").value.trim(), artist = $("fartist").value.trim(), duration = Number($("fduration").value || 0);
+  if (!title || !artist) { say("A song needs a title and an artist.", true); return; }
+  addSong({ title, artist, duration });
+  for (const id of ["ftitle", "fartist", "fduration"]) $(id).value = "";
+});
+
+$("ffile").addEventListener("change", async () => {
+  const file = $("ffile").files[0];
+  if (file) $("flyrics").value = await file.text();
+});
+
+$("fixform").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (songs.length === 0) { say("Add at least one song.", true); return; }
+  try {
+    await api("fix", { songs, lyrics: $("flyrics").value });
+    $("fixer").close();
+    say("Saved the fix for " + songs.map(s => s.title).join(", ") + ".");
+    await load();
+  } catch (e) { say(e.message, true); }
+});
+$("fixcancel").addEventListener("click", () => $("fixer").close());
+$("newfix").addEventListener("click", () => openFixer(null));
+$("refresh").addEventListener("click", () => load().then(() => say("Refreshed."), e => say(e.message, true)));
+$("signout").addEventListener("click", signOut);
+
+function signOut() {
+  token = "";
+  sessionStorage.removeItem("adminToken");
+  $("main").hidden = true;
+  $("signin").hidden = false;
+  $("stats").textContent = "Sign in to see reports and fixes.";
+}
+
+async function signIn() {
+  try {
+    await load();
+    sessionStorage.setItem("adminToken", token);
+    $("main").hidden = false;
+    $("signin").hidden = true;
+    say("");
+  } catch (e) { say(e.message, true); }
+}
+
+$("signin").addEventListener("submit", event => {
+  event.preventDefault();
+  token = $("token").value.trim();
+  $("token").value = "";
+  signIn();
+});
+
+if (token) signIn();
+</script>
+</body>
+</html>

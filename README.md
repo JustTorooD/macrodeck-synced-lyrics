@@ -24,6 +24,14 @@ the previous, current and next line, sliding up as the song goes on.
 - **Font, font size and text align** (left, centre or right) come from the same panel.
 - **Lyrics delay** moves the lyrics up to 5 seconds later or earlier, for a player or speaker that lags.
 - **Reduce motion** in the same panel turns off the sliding, zooming, turning and word growth.
+- **Romanization** shows Japanese lines in romaji, in place of the Japanese, when the lyrics source has them (LRCLIB
+  uploads that give them in parentheses), Chinese in pinyin, and spells out Korean in Latin letters. Lines without
+  romaji stay as they are. Pinyin comes from the plugin's server, so it is missing while the server is down; a romanized
+  Chinese line shows whole, not word by word, and a character with two readings gets its more common one.
+- **Report wrong lyrics:** a button action that tells the plugin's server the song playing now has wrong lyrics, so
+  they can be fixed for everyone. Your saved copy of that song is forgotten, so the fix shows the next time it plays.
+- **Press actions:** like a button, the lyrics tile runs your own actions on a short, long or double press, set in its
+  edit panel: report wrong lyrics, skip the song, or anything else Macro Deck can do.
 - **Saved lyrics:** each song's lyrics are kept for 30 days, so a song played before loads at once, even when the
   sources are down. **Forget saved lyrics** clears them when a song has the wrong ones.
 - **Variables** for other buttons, scripts and overlays: `synced_lyrics_title`, `synced_lyrics_artist`,
@@ -42,6 +50,7 @@ them agree with:
 | [LRCLIB](https://lrclib.net) | Community lyrics; copies of one upload count once. |
 | [lrc.red](https://lrc.red) | Matched to the exact recording by its length. |
 | [Unison](https://unison.boidu.dev) | Community lyrics in Apple-style TTML. |
+| [NetEase Cloud Music](https://music.163.com) | Large Chinese, Japanese and Korean catalogue; word by word for some songs. |
 
 Every answer must be the same song (title and artist), and except for Unison, which gives no length, the same
 length to within a few seconds. When versions disagree, the one whose timing others share wins. If none share it,
@@ -49,13 +58,18 @@ the words decide: for a remix or edit, the original song's lyrics are loaded onl
 belong to this song. Of versions that agree, one that times each word is preferred, so it can be drawn word by
 word. You can also pick one source in the widget's **Lyrics source** setting.
 
+The comparison runs on the plugin's own server, [`LyricsServer`](LyricsServer), so a song is fetched once for every
+user and a song with wrong lyrics can be fixed there for all; when the server does not answer, the plugin asks the
+sources itself.
+
 ## Where the song comes from
 
 Set in the widget's **Song source** setting:
 
 - **Spotify app on this PC** (default): read from the media controls Windows shows for Spotify. Most precise timing.
 - **Spotify account, any device**: follows Spotify on your phone or a speaker too, through Spotify's Web API.
-  Spotify is asked once a second.
+  Spotify is asked once a second. Half way through each song the plugin also reads your queue once and loads the next
+  song's lyrics, so they show the moment it starts.
 
 ### Setting up the Spotify account option
 
@@ -82,8 +96,13 @@ Requires Macro Deck 3.1.0 or later and the .NET 10 runtime (Windows).
 
 ## Privacy
 
-For each song, its title, artist, album and length are sent to lrcmux.dev, lrclib.net, lrc.red and
-unison.boidu.dev. Nothing about you or your account is sent to them. With the Spotify account option, the plugin
+For each song, its title, artist and length are sent to lyrics.solotoro.dev, the plugin's own server, which asks the
+sources below and keeps the lyrics it picks for 30 days, for everyone who plays the song. When NetEase or LRCLIB has
+nothing under those names, the server asks musicbrainz.org for the song's names in their original script (米津玄師 for
+Kenshi Yonezu) and tries again. **Report wrong lyrics** sends the song's title, artist and length to the same server,
+which keeps them until the song is fixed. When the server does not answer, the
+title, artist, album and length are sent to lrcmux.dev, lrclib.net, lrc.red, unison.boidu.dev and music.163.com directly. Nothing about you or your
+account is sent to any of them. With the Spotify account option, the plugin
 talks to Spotify with your login, only to read what is playing. Saved lyrics stay in the plugin's own Macro Deck
 storage on your PC.
 

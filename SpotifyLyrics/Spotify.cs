@@ -316,8 +316,12 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
     private Playback? _last;
     private DateTimeOffset _lastAt;
     private DateTimeOffset _nextPoll;
+    private string? _trackId;
+    private bool _queueRead;
 
     public string? Problem { get; private set; }
+
+    public Track? Next { get; private set; }
 
     public async Task<Playback?> ReadAsync(CancellationToken token)
     {
@@ -383,16 +387,33 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
                 return;
             }
 
-            var artists = string.Join(", ", item.GetProperty("artists").EnumerateArray().Select(a => a.GetProperty("name").GetString()));
-            var track = new Track(
-                item.GetProperty("name").GetString() ?? "",
-                artists,
-                item.GetProperty("album").GetProperty("name").GetString() ?? "",
-                TimeSpan.FromMilliseconds(item.GetProperty("duration_ms").GetInt64()));
+            var track = TrackOf(item);
             _last = new Playback(
                 track,
                 TimeSpan.FromMilliseconds(root.TryGetProperty("progress_ms", out var progress) && progress.ValueKind == JsonValueKind.Number ? progress.GetInt64() : 0),
                 root.GetProperty("is_playing").GetBoolean());
+
+            // A local file has no id.
+            var id = item.TryGetProperty("id", out var trackId) && trackId.GetString() is { } known ? known : $"{track.Artist}|{track.Title}";
+            if (id != _trackId)
+            {
+                (_trackId, Next, _queueRead) = (id, null, false);
+            }
+
+            // Half way through, once a song queued during it is likely there, and still well before it ends. Not
+            // awaited: the widget reads playback every frame and must not wait on it.
+            if (!_queueRead && _last.Position * 2 >= track.Duration)
+            {
+                _queueRead = true;
+                _ = Task.Run(async () =>
+                {
+                    var next = await NextAsync(access, token);
+                    if (_trackId == id)
+                    {
+                        Next = next;
+                    }
+                }, token);
+            }
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException
             || (ex is TaskCanceledException && !token.IsCancellationRequested))
@@ -402,6 +423,35 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
             _last = null;
         }
     }
+
+    private async Task<Track?> NextAsync(string access, CancellationToken token)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.spotify.com/v1/me/player/queue");
+            request.Headers.Authorization = new("Bearer", access);
+            using var response = await _http.SendAsync(request, token);
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            return json.RootElement.GetProperty("queue").EnumerateArray().FirstOrDefault() is { ValueKind: JsonValueKind.Object } item
+                && item.TryGetProperty("type", out var type) && type.GetString() == "track"
+                    ? TrackOf(item)
+                    : null;
+        }
+        // Only a head start: without it the next song loads when it starts, as before.
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException
+            || (ex is TaskCanceledException && !token.IsCancellationRequested))
+        {
+            logger.LogInformation(ex, "Could not read Spotify's queue");
+            return null;
+        }
+    }
+
+    private static Track TrackOf(JsonElement item) => new(
+        item.GetProperty("name").GetString() ?? "",
+        string.Join(", ", item.GetProperty("artists").EnumerateArray().Select(a => a.GetProperty("name").GetString())),
+        item.GetProperty("album").GetProperty("name").GetString() ?? "",
+        TimeSpan.FromMilliseconds(item.GetProperty("duration_ms").GetInt64()));
 
     public void Dispose()
     {

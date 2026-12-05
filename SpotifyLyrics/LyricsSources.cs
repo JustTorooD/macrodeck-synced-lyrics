@@ -13,6 +13,7 @@ public static class LyricsChoices
     public const string Lrclib = "lrclib";
     public const string Unison = "unison";
     public const string LrcRed = "lrcred";
+    public const string Netease = "netease";
 
     // lrcmux's own source ids.
     public static readonly string[] Lrcmux = ["deezer", "kugou", "ytmusic"];
@@ -25,6 +26,7 @@ public static class LyricsChoices
         (LrcRed, "lrc.red"),
         (Unison, "Unison"),
         (Lrclib, "LRCLIB"),
+        (Netease, "NetEase Cloud Music"),
         ("kugou", "KuGou"),
     ];
 
@@ -32,7 +34,7 @@ public static class LyricsChoices
 }
 
 /// <summary>Asks lrcmux (one request per source it searches) and lrclib, and checks each answer is this song.</summary>
-public sealed class LyricsSources(ILogger logger) : IDisposable
+public sealed partial class LyricsSources(ILogger logger) : IDisposable
 {
     private readonly HttpClient _http = new()
     {
@@ -41,8 +43,101 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
         DefaultRequestHeaders = { { "User-Agent", "SpotifyLyricsForMacroDeck" } },
     };
 
+    // The lyrics server runs this same comparison: one fetch serves every user, and a song fixed there is fixed for all.
+    // Longer than the sources can take, two requests of 10 s each, since on a song nobody has played yet the server asks
+    // them itself: giving up sooner would ask every source twice.
+    private readonly HttpClient _server = new()
+    {
+        Timeout = TimeSpan.FromSeconds(25),
+        MaxResponseContentBufferSize = 2 * 1024 * 1024,
+        DefaultRequestHeaders = { { "User-Agent", "SpotifyLyricsForMacroDeck" } },
+    };
+
+    /// <summary>The plugin's own lyrics server.</summary>
+    public static readonly Uri DefaultServer = new("https://lyrics.solotoro.dev/");
+
     /// <summary>Where picked lyrics are kept between plays; null until the plugin's storage is known.</summary>
     public LyricsCache? Cache { get; set; }
+
+    /// <summary>The lyrics server to ask before the sources, or null to ask the sources only.</summary>
+    public Uri? Server { get; init; }
+
+    /// <summary>
+    /// Whether to ask MusicBrainz for a song's names in their original script when NetEase or lrclib has nothing under
+    /// the player's. Only the lyrics server does: MusicBrainz allows one request a second for each address.
+    /// </summary>
+    public bool LookUpOriginalNames { get; init; }
+
+    private readonly SemaphoreSlim _musicBrainz = new(1, 1);
+
+    /// <summary>
+    /// The song under its artist's name in its own script, and its title too when one of that artist's recordings is
+    /// clearly the one at this length: "Lemon" by 米津玄師 for Kenshi Yonezu. Null when MusicBrainz knows no other
+    /// names; throws when it is busy or fails.
+    /// </summary>
+    private async Task<Track?> OriginalNamesAsync(Track track, CancellationToken token)
+    {
+            var artist = ArtistSeparator().Split(track.Artist)[0].Trim();
+            using var artists = await MusicBrainzAsync($"artist?limit=1&query={Uri.EscapeDataString(Phrase(artist))}", token);
+            if (artists.RootElement.GetProperty("artists").EnumerateArray().FirstOrDefault() is not { ValueKind: JsonValueKind.Object } found
+                || found.GetProperty("score").GetInt32() < 100
+                || found.GetProperty("name").GetString() is not { Length: > 0 } name)
+            {
+                return null;
+            }
+
+            var title = track.Title;
+            var ms = Math.Round(track.Duration.TotalMilliseconds);
+            if (ms > 0)
+            {
+                var query = FormattableString.Invariant($"arid:{found.GetProperty("id").GetString()} AND dur:[{ms - 2000} TO {ms + 2000}]");
+                using var recordings = await MusicBrainzAsync($"recording?limit=25&query={Uri.EscapeDataString(query)}", token);
+                title = Lyrics.OriginalTitle(title, recordings.RootElement.GetProperty("recordings").EnumerateArray()
+                    .Where(r => r.TryGetProperty("length", out var length) && length.ValueKind == JsonValueKind.Number)
+                    .Select(r => (r.GetProperty("title").GetString() ?? "", Math.Abs(r.GetProperty("length").GetDouble() - ms))));
+            }
+
+            return name == artist && title == track.Title ? null : track with { Title = title, Artist = name };
+
+        static string Phrase(string text) => "\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    }
+
+    // One request at a time, each a second after the last. A song that waits more than 2 s does without, so the server
+    // answers within its time limit however many songs are waiting.
+    private async Task<JsonDocument> MusicBrainzAsync(string path, CancellationToken token)
+    {
+        if (!await _musicBrainz.WaitAsync(TimeSpan.FromSeconds(2), token))
+        {
+            throw new TimeoutException("MusicBrainz is busy with other songs.");
+        }
+
+        try
+        {
+            // It answers "busy" now and then; one more try after a pause, then this song does without.
+            for (var attempt = 0; ; attempt++)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, $"https://musicbrainz.org/ws/2/{path}&fmt=json");
+                // MusicBrainz asks every client to name itself and a way to reach its maker.
+                request.Headers.Add("User-Agent", "SpotifyLyricsForMacroDeck/1.2 ( https://lyrics.solotoro.dev )");
+                using var response = await _http.SendAsync(request, token);
+                if (response.StatusCode == HttpStatusCode.ServiceUnavailable && attempt == 0)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1.5), token);
+                    continue;
+                }
+
+                response.EnsureSuccessStatusCode();
+                return JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            }
+        }
+        finally
+        {
+            _ = Task.Delay(TimeSpan.FromSeconds(1.1), CancellationToken.None).ContinueWith(_ => _musicBrainz.Release(), TaskScheduler.Default);
+        }
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@",|&|\s(feat\.?|ft\.?|x)\s", System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex ArtistSeparator();
 
     /// <summary>
     /// Lyrics from the chosen source, or the version most sources agree on. Empty when no source has synced lyrics;
@@ -56,9 +151,9 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
             return saved;
         }
 
-        var lines = await FetchFromSourcesAsync(track, choice, token);
-        // "No synced lyrics" is not kept: a source may add them later.
-        if (cache is not null && lines.Count > 0)
+        var (lines, complete) = await FetchFromServerAsync(track, choice, token) ?? await FetchFromSourcesAsync(track, choice, token);
+        // "No synced lyrics" is not kept: a source may add them later. Nor is a pick made while a source did not answer.
+        if (cache is not null && lines.Count > 0 && complete)
         {
             await TryCacheAsync(async () =>
             {
@@ -84,13 +179,99 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
         }
     }
 
-    private async Task<IReadOnlyList<LyricLine>> FetchFromSourcesAsync(Track track, string choice, CancellationToken token)
+    /// <summary>
+    /// The server's lines, empty when it found none, or null when it did not answer, so the sources are asked. Not
+    /// complete when the server picked them while a source did not answer.
+    /// </summary>
+    private async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)?> FetchFromServerAsync(Track track, string choice, CancellationToken token)
+    {
+        if (Server is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            using var response = await _server.GetAsync(ServerUri(Server, "v1/lyrics", track, choice), token);
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return ([], true);
+            }
+
+            response.EnsureSuccessStatusCode();
+            return JsonSerializer.Deserialize<List<LyricLine>>(await response.Content.ReadAsStringAsync(token), JsonSerializerOptions.Web) is { } lines
+                && lines.All(l => l?.Text is { Main: not null, AdLib: not null, Reading: not null } text
+                    && text.Words?.All(w => w?.Text is { Length: > 0 }) != false && text.AdLibWords?.All(w => w?.Text is { Length: > 0 }) != false)
+                    ? ([.. lines.OrderBy(l => l.Time)], response.Headers.CacheControl?.NoStore != true)
+                    : null;
+        }
+        // Any failure: the server is a shortcut, and the sources still answer without it.
+        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+        {
+            logger.LogInformation(ex, "The lyrics server did not answer; asking the sources");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Tells the lyrics server this song's lyrics are wrong, so they can be fixed for everyone, and forgets the saved
+    /// ones so a fix shows the next time it plays. Throws when the server does not take the report.
+    /// </summary>
+    public async Task ReportAsync(Track track, string choice, CancellationToken token)
+    {
+        using var response = await _server.PostAsync(ServerUri(Server ?? DefaultServer, "v1/report", track, choice), null, token);
+        response.EnsureSuccessStatusCode();
+        if (Cache is { } cache)
+        {
+            await TryCacheAsync(async () =>
+            {
+                await cache.ForgetAsync(track, choice, token);
+                return null;
+            });
+        }
+    }
+
+    private static Uri ServerUri(Uri server, string path, Track track, string choice) => new(server, FormattableString.Invariant(
+        $"{path}?title={Uri.EscapeDataString(track.Title)}&artist={Uri.EscapeDataString(track.Artist)}&duration={track.Duration.TotalSeconds:0.###}&choice={Uri.EscapeDataString(choice)}"));
+
+    /// <summary>
+    /// The sources' pick, as <see cref="FetchAsync"/> without the saved lyrics and the server. Not complete when a source
+    /// did not answer: one blocked or down for a while must not decide what is saved for a month.
+    /// </summary>
+    public async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> FetchFromSourcesAsync(Track track, string choice, CancellationToken token)
     {
         string[] wanted = choice == LyricsChoices.Auto
-            ? [.. LyricsChoices.Lrcmux, LyricsChoices.Lrclib, LyricsChoices.Unison, LyricsChoices.LrcRed]
+            ? [.. LyricsChoices.Lrcmux, LyricsChoices.Lrclib, LyricsChoices.Unison, LyricsChoices.LrcRed, LyricsChoices.Netease]
             : [choice];
         var reference = choice == LyricsChoices.Auto ? FetchOriginalAsync(track, token) : Task.FromResult<IReadOnlyList<LyricLine>>([]);
         var answers = await Task.WhenAll(wanted.Select(source => TryFetchAsync(source, track, token)));
+        var complete = answers.All(a => a is not null);
+
+        // Sources that list a song only under its original script, as NetEase lists "Lemon" under 米津玄師 and not
+        // Kenshi Yonezu, are asked again under those names.
+        string[] byName = [LyricsChoices.Netease, LyricsChoices.Lrclib];
+        Track? original = null;
+        if (LookUpOriginalNames && answers.Any(a => a is { Lines.Count: 0 } && byName.Contains(a.Source)))
+        {
+            try
+            {
+                original = await OriginalNamesAsync(track, token);
+            }
+            // As a source that did not answer: the pick is shown but not saved, so the song is looked up again.
+            catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
+            {
+                logger.LogInformation(ex, "MusicBrainz did not answer");
+                complete = false;
+            }
+        }
+
+        if (original is not null)
+        {
+            answers = await Task.WhenAll(answers.Select(async a => a is { Lines.Count: 0 } && byName.Contains(a.Source)
+                ? await TryFetchAsync(a.Source, original, token) ?? a
+                : a));
+        }
+
         var candidates = answers.OfType<LyricsCandidate>().ToList();
         if (candidates.Count == 0)
         {
@@ -100,16 +281,17 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
         var picked = Lyrics.Pick(candidates, await reference);
         if (picked is null || !picked.Lines.Any(l => l.Text.Words is not null) || picked.Lines.Any(l => l.Text.AdLib.Length > 0))
         {
-            return picked?.Lines ?? [];
+            return (Lyrics.BorrowReadings(picked?.Lines ?? [], candidates.Select(c => c.Lines)), complete);
         }
 
         // Word-timed lyrics with no ad-lib at all may have them as lines of their own: other sources mark them.
         var helpers = choice == LyricsChoices.Auto
             ? candidates
             : [.. (await Task.WhenAll(new[] { "ytmusic", "deezer", LyricsChoices.Lrclib }.Where(s => s != choice).Select(s => TryFetchAsync(s, track, token)))).OfType<LyricsCandidate>()];
-        return Lyrics.BorrowAdLibs(picked.Lines, helpers
+        var lines = Lyrics.BorrowAdLibs(picked.Lines, helpers
             .Where(c => c != picked && (Lyrics.Agree(c.Lines, picked.Lines) || Lyrics.Agree(picked.Lines, c.Lines)))
             .Select(c => c.Lines));
+        return (Lyrics.BorrowReadings(lines, candidates.Select(c => c.Lines)), complete);
     }
 
     /// <summary>
@@ -150,11 +332,16 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
     {
         try
         {
+            if (source == LyricsChoices.Lrclib)
+            {
+                return await FetchLrclibAsync(track, token);
+            }
+
             var lines = source switch
             {
-                LyricsChoices.Lrclib => await FetchLrclibAsync(track, token),
                 LyricsChoices.Unison => await FetchUnisonAsync(track, token),
                 LyricsChoices.LrcRed => await FetchLrcRedAsync(track, token),
+                LyricsChoices.Netease => await FetchNeteaseAsync(track, token),
                 _ => await FetchLrcmuxAsync(source, track, token),
             };
             return new LyricsCandidate(source, lines);
@@ -294,6 +481,47 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
                 l.TryGetProperty("words", out var words) && words.ValueKind == JsonValueKind.Array ? (IEnumerable<(double, double, string)>?)LrcRedPieces(words) : null)));
     }
 
+    /// <summary>
+    /// NetEase Cloud Music's lyrics for the recording of this song at this length: its search lists covers and
+    /// remixes first as often as the song itself.
+    /// </summary>
+    private async Task<IReadOnlyList<LyricLine>> FetchNeteaseAsync(Track track, CancellationToken token)
+    {
+        var seconds = track.Duration.TotalSeconds;
+        long? id;
+        using (var search = await _http.GetAsync($"https://music.163.com/api/cloudsearch/pc?type=1&limit=10&s={Uri.EscapeDataString($"{track.Title} {track.Artist}")}", token))
+        {
+            search.EnsureSuccessStatusCode();
+            using var hits = JsonDocument.Parse(await search.Content.ReadAsStringAsync(token));
+            id = hits.RootElement.TryGetProperty("result", out var result) && result.TryGetProperty("songs", out var songs) && songs.ValueKind == JsonValueKind.Array
+                ? songs.EnumerateArray()
+                    .Where(s => Lyrics.SameSong(
+                        new LyricsUpload(s.GetProperty("name").GetString() ?? "", string.Join(", ", s.GetProperty("ar").EnumerateArray().Select(a => a.GetProperty("name").GetString())), 0, ""),
+                        track.Title,
+                        track.Artist))
+                    .Where(s => seconds <= 0 || Math.Abs(s.GetProperty("dt").GetDouble() / 1000 - seconds) <= 3)
+                    .Select(s => (long?)s.GetProperty("id").GetInt64())
+                    .FirstOrDefault()
+                : null;
+        }
+
+        if (id is null)
+        {
+            return [];
+        }
+
+        using var response = await _http.GetAsync($"https://music.163.com/api/song/lyric/v1?id={id}&lv=-1&yv=-1", token);
+        response.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+        return Lyrics.ParseNetease(Lyric(json.RootElement, "lrc"), Lyric(json.RootElement, "yrc"));
+
+        static string Lyric(JsonElement e, string name) =>
+            e.TryGetProperty(name, out var part) && part.ValueKind == JsonValueKind.Object
+                && part.TryGetProperty("lyric", out var text) && text.ValueKind == JsonValueKind.String
+                ? text.GetString()!
+                : "";
+    }
+
     // lrc.red's words are lists of syllables; the last syllable of each word gets the space that ends it.
     private static List<(double Start, double End, string Text)> LrcRedPieces(JsonElement words) =>
         [.. words.EnumerateArray()
@@ -313,7 +541,7 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
                 return syllables;
             })];
 
-    private async Task<IReadOnlyList<LyricLine>> FetchLrclibAsync(Track track, CancellationToken token)
+    private async Task<LyricsCandidate> FetchLrclibAsync(Track track, CancellationToken token)
     {
         var seconds = track.Duration.TotalSeconds;
         var query = $"track_name={Uri.EscapeDataString(track.Title)}&artist_name={Uri.EscapeDataString(track.Artist)}";
@@ -322,9 +550,9 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
             search.EnsureSuccessStatusCode();
             using var results = JsonDocument.Parse(await search.Content.ReadAsStringAsync(token));
             var uploads = results.RootElement.EnumerateArray().Select(ReadUpload).OfType<LyricsUpload>();
-            if (Lyrics.Best(uploads, track.Title, track.Artist, seconds) is { } best)
+            if (Lyrics.BestWithVotes(uploads, track.Title, track.Artist, seconds) is { } best)
             {
-                return Lyrics.Parse(best.Synced);
+                return new LyricsCandidate(LyricsChoices.Lrclib, Lyrics.Parse(best.Upload.Synced), best.Votes);
             }
         }
 
@@ -332,17 +560,17 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
         using var response = await _http.GetAsync($"https://lrclib.net/api/get?{query}", token);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
-            return [];
+            return new LyricsCandidate(LyricsChoices.Lrclib, []);
         }
 
         response.EnsureSuccessStatusCode();
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
         // A length of 0 means the player has not reported one yet, so it cannot rule anything out.
-        return ReadUpload(json.RootElement) is { } upload
+        return new LyricsCandidate(LyricsChoices.Lrclib, ReadUpload(json.RootElement) is { } upload
             && Lyrics.SameSong(upload, track.Title, track.Artist)
             && (seconds <= 0 || Math.Abs(upload.Duration - seconds) <= 5)
                 ? Lyrics.Parse(upload.Synced)
-                : [];
+                : []);
     }
 
     private static LyricsUpload? ReadUpload(JsonElement e) =>
@@ -354,5 +582,9 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
             ? new LyricsUpload(name.GetString()!, by.GetString()!, length.GetDouble(), lrc)
             : null;
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        _http.Dispose();
+        _server.Dispose();
+    }
 }

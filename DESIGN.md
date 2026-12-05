@@ -33,6 +33,9 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 - KuGou, sometimes the only source timing each word, writes ad-libs as lines of their own without parentheses. A
   line another source has in parentheses at that time goes back under its line as an ad-lib, keeping its word
   timing, as Spotify shows it. Requested ("on spotify they are under ad-libs").
+- When sources disagree on timing, each separate lrclib upload keeping a timing counts as one vote, not lrclib as a
+  whole: KuGou and YouTube Music had a longer edit's timing (first line at 0:18) under the 1:54 "soak city (do it)",
+  while four lrclib uploads had its real 0:08. Requested ("the lyrics of this song is completely late").
 
 ## Colour
 
@@ -50,13 +53,17 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 - When nothing plays, the lyrics fade and lift away while the logo fades in, zooms from 55% and turns upright
   from 25 degrees. Requested ("transition animated to the spotify logo", later changed to our own mark for the brand reason under Colour); the turn makes the change of state
   read as an event rather than a cut.
-- When the lyrics source times each word (lrc.red, Unison, KuGou), the current line is drawn word by word: a word
+- When the lyrics source times each word (lrc.red, Unison, KuGou, NetEase), the current line is drawn word by word: a word
   turns from the secondary to the main colour when it is sung, grows 15% over 0.15 s and settles back over 0.3 s
   after its end. Requested ("make it bigger for each word, like Spicy Lyrics"). It grows by text size from the
   row's bottom line, so a growing word rises. Rows sit as close as wrapped lines (a growing word reaches over the row above for a moment), and an invisible spare on the side away from the alignment
   shrinks as the words grow, so the row keeps its size and the line never jumps. Plain text, because a zoom transform
   around each word laid out differently on the PC and iPad clients. Ad-libs the source times too are drawn the same way, in their subtitle row at 65%. Lines without
   word timing look as before.
+- A word-timed line whose last word ends 6 s or more before the next line steps back for a ♪ break once that word has
+  settled, as if the lyrics marked the break. Requested ("when it goes to instrumental you should unzoom the current
+  verse"). Lines timed by their start only have no known end, so they stay current until the next line; the owner chose
+  that over guessing an end. 6 s, so the short pauses between sung lines do not flicker.
 - Frames are sent about every 36 ms, under Macro Deck's 30 updates per second. Requested ("smoother").
 - **Reduce motion** in the widget's settings turns off every slide, zoom, turn and word growth; only fades and word colours remain.
 
