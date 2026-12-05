@@ -150,9 +150,13 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
     {
         try
         {
+            if (source == LyricsChoices.Lrclib)
+            {
+                return await FetchLrclibAsync(track, token);
+            }
+
             var lines = source switch
             {
-                LyricsChoices.Lrclib => await FetchLrclibAsync(track, token),
                 LyricsChoices.Unison => await FetchUnisonAsync(track, token),
                 LyricsChoices.LrcRed => await FetchLrcRedAsync(track, token),
                 _ => await FetchLrcmuxAsync(source, track, token),
@@ -313,7 +317,7 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
                 return syllables;
             })];
 
-    private async Task<IReadOnlyList<LyricLine>> FetchLrclibAsync(Track track, CancellationToken token)
+    private async Task<LyricsCandidate> FetchLrclibAsync(Track track, CancellationToken token)
     {
         var seconds = track.Duration.TotalSeconds;
         var query = $"track_name={Uri.EscapeDataString(track.Title)}&artist_name={Uri.EscapeDataString(track.Artist)}";
@@ -322,9 +326,9 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
             search.EnsureSuccessStatusCode();
             using var results = JsonDocument.Parse(await search.Content.ReadAsStringAsync(token));
             var uploads = results.RootElement.EnumerateArray().Select(ReadUpload).OfType<LyricsUpload>();
-            if (Lyrics.Best(uploads, track.Title, track.Artist, seconds) is { } best)
+            if (Lyrics.BestWithVotes(uploads, track.Title, track.Artist, seconds) is { } best)
             {
-                return Lyrics.Parse(best.Synced);
+                return new LyricsCandidate(LyricsChoices.Lrclib, Lyrics.Parse(best.Upload.Synced), best.Votes);
             }
         }
 
@@ -332,17 +336,17 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
         using var response = await _http.GetAsync($"https://lrclib.net/api/get?{query}", token);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
-            return [];
+            return new LyricsCandidate(LyricsChoices.Lrclib, []);
         }
 
         response.EnsureSuccessStatusCode();
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
         // A length of 0 means the player has not reported one yet, so it cannot rule anything out.
-        return ReadUpload(json.RootElement) is { } upload
+        return new LyricsCandidate(LyricsChoices.Lrclib, ReadUpload(json.RootElement) is { } upload
             && Lyrics.SameSong(upload, track.Title, track.Artist)
             && (seconds <= 0 || Math.Abs(upload.Duration - seconds) <= 5)
                 ? Lyrics.Parse(upload.Synced)
-                : [];
+                : []);
     }
 
     private static LyricsUpload? ReadUpload(JsonElement e) =>

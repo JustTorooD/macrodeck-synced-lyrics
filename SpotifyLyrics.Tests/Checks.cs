@@ -53,6 +53,8 @@ public sealed class Checks
         var rightAd = new LyricsUpload("Song", "Art", 201, Lrc(1, 45, " (x)"));
         var fast = new LyricsUpload("Song", "Art", 200, Lrc(0.78, 45, " (x) (y)"));
         Eq(Lyrics.Best([fast, right, rightAd, fast with { Duration = 199 }, right with { Duration = 202 }], "Song", "Art", 200), rightAd);
+        // Copies of one upload count once: right and its copy at 202 s are one vote, rightAd the other.
+        Eq(Lyrics.BestWithVotes([fast, right, rightAd, fast with { Duration = 199 }, right with { Duration = 202 }], "Song", "Art", 200)?.Votes, 2);
         Eq(Lyrics.Best([new LyricsUpload("Song", "Art", 200, "no stamps")], "Song", "Art", 200), null);
 
         // Two uploads of an edit that disagree: the one under the player's own title, reaching the end, beats more lines.
@@ -90,6 +92,11 @@ public sealed class Checks
         Eq(Lyrics.Pick([C("kugou", early), C("deezer", []), C("lrclib", full)])?.Source, "lrclib"); // no agreement: lrclib first
         Eq(Lyrics.Pick([C("kugou", early)])?.Source, "kugou");                                      // a chosen single source is used
         Eq(Lyrics.Pick([C("deezer", []), C("lrclib", [])]), null);
+        // Each lrclib upload keeping the timing is a vote: four outweigh two sources sharing another edit's timing,
+        // as for "soak city (do it)"; a single upload does not.
+        IReadOnlyList<LyricLine> otherEdit = [.. full.Select(l => l with { Time = l.Time + 10 })];
+        Eq(Lyrics.Pick([C("kugou", otherEdit), C("ytmusic", otherEdit), new("lrclib", full, 4)])?.Source, "lrclib");
+        Eq(Lyrics.Pick([C("kugou", otherEdit), C("ytmusic", otherEdit), C("lrclib", full)])?.Source, "ytmusic");
         // No timing agreement: words decide. Another song's lyrics uploaded under a remix's title must lose.
         var remixWords = Lyrics.Parse("[00:02]first line of the song\n[00:06]second line of the song\n[00:10]third line of the song\n[00:14]fourth line goes here");
         var otherSong = Lyrics.Parse("[00:03]completely different words\n[00:30]nothing shared at all\n[00:40]another unrelated sentence");

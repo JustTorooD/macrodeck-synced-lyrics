@@ -33,6 +33,9 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 - KuGou, sometimes the only source timing each word, writes ad-libs as lines of their own without parentheses. A
   line another source has in parentheses at that time goes back under its line as an ad-lib, keeping its word
   timing, as Spotify shows it. Requested ("on spotify they are under ad-libs").
+- When sources disagree on timing, each separate lrclib upload keeping a timing counts as one vote, not lrclib as a
+  whole: KuGou and YouTube Music had a longer edit's timing (first line at 0:18) under the 1:54 "soak city (do it)",
+  while four lrclib uploads had its real 0:08. Requested ("the lyrics of this song is completely late").
 
 ## Colour
 

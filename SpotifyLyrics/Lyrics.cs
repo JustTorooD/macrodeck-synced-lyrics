@@ -19,8 +19,11 @@ public sealed record LyricLine(double Time, LyricText Text);
 
 public sealed record LyricsUpload(string Title, string Artist, double Duration, string Synced);
 
-/// <summary>Timed lyrics one source has for the song, already checked to be this song at this length.</summary>
-public sealed record LyricsCandidate(string Source, IReadOnlyList<LyricLine> Lines);
+/// <summary>
+/// Timed lyrics one source has for the song, already checked to be this song at this length. Votes is how many
+/// separate uploads behind it keep this timing: lrclib's community uploads each count, any other source counts once.
+/// </summary>
+public sealed record LyricsCandidate(string Source, IReadOnlyList<LyricLine> Lines, int Votes = 1);
 
 /// <summary>
 /// The lines around the current one, how far the slide to it has come (0 to 1),
@@ -342,7 +345,11 @@ public static partial class Lyrics
     /// The duration alone is not enough, because lyrics timed for a sped up version are uploaded under it too.
     /// Null when no upload is for this recording: a search also returns the artist's other songs, never shown.
     /// </summary>
-    public static LyricsUpload? Best(IEnumerable<LyricsUpload> uploads, string title, string artist, double seconds)
+    public static LyricsUpload? Best(IEnumerable<LyricsUpload> uploads, string title, string artist, double seconds) =>
+        BestWithVotes(uploads, title, artist, seconds)?.Upload;
+
+    /// <summary>The upload <see cref="Best"/> picks, with how many separate uploads keep its timing.</summary>
+    public static (LyricsUpload Upload, int Votes)? BestWithVotes(IEnumerable<LyricsUpload> uploads, string title, string artist, double seconds)
     {
         var candidates = uploads
             // A length of 0 means Windows has not reported one yet, so it cannot rule anything out.
@@ -370,7 +377,7 @@ public static partial class Lyrics
             .Select(c => c.Upload)
             .OrderByDescending(u => Parentheses().Count(u.Synced))
             .ThenBy(u => Math.Abs(u.Duration - seconds))
-            .FirstOrDefault();
+            .FirstOrDefault() is { } best ? (best, cluster.Count) : null;
 
         // Seconds from the last sung line to the song's end; unknown lengths and lines past the end rank last.
         double EndGap(double[] times) =>
@@ -408,11 +415,14 @@ public static partial class Lyrics
     public static LyricsCandidate? Pick(IReadOnlyList<LyricsCandidate> candidates, IReadOnlyList<LyricLine>? reference = null)
     {
         var usable = candidates.Where(c => c.Lines.Count > 0).ToList();
+        // Sources split lines differently, so one version fitting the other's timing is enough to agree. Each upload
+        // counts: KuGou and YouTube Music once had the 0:18 timing of a longer edit under the 1:54 "soak city (do it)",
+        // against four lrclib uploads that kept its real 0:08.
         var scored = usable
-            // Sources split lines differently, so one version fitting the other's timing is enough to agree.
-            .Select(c => (Candidate: c, Support: usable.Count(o => o != c && (Agree(c.Lines, o.Lines) || Agree(o.Lines, c.Lines)))))
+            .Select(c => (Candidate: c, Agreeing: usable.Where(o => o != c && (Agree(c.Lines, o.Lines) || Agree(o.Lines, c.Lines))).ToList()))
+            .Select(s => (s.Candidate, s.Agreeing, Support: s.Candidate.Votes - 1 + s.Agreeing.Sum(o => o.Votes)))
             .ToList();
-        if (scored.Any(s => s.Support > 0))
+        if (scored.Any(s => s.Agreeing.Count > 0))
         {
             // With support, the best text wins ties.
             return scored
