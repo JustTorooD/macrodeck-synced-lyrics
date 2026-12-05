@@ -77,7 +77,7 @@ From the [Macro Deck Store](https://macro-deck.app/store/com.justtorood.synced-l
 
 Then add the **Synced Lyrics for Spotify** widget and make it at least **2 columns wide**.
 
-Requires Macro Deck 3.0.5 or later and the .NET 10 runtime (Windows).
+Requires Macro Deck 3.1.0 or later and the .NET 10 runtime (Windows).
 
 ## Privacy
 

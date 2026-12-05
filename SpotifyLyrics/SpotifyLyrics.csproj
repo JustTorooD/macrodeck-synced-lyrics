@@ -12,12 +12,12 @@
 
     <ItemGroup>
         <FrameworkReference Include="Microsoft.AspNetCore.App" />
-        <PackageReference Include="MacroDeck.Localization" Version="3.0.5" />
-        <PackageReference Include="MacroDeck.Plugin.Analyzers" Version="3.0.5" PrivateAssets="all" />
-        <PackageReference Include="MacroDeck.Plugin.Hosting" Version="3.0.5" />
-        <PackageReference Include="MacroDeck.Plugin.Serilog" Version="3.0.5" />
-        <PackageReference Include="MacroDeck.Sdk" Version="3.0.5" />
-        <PackageReference Include="MacroDeck.Ui" Version="3.0.5" />
+        <PackageReference Include="MacroDeck.Localization" Version="3.1.0" />
+        <PackageReference Include="MacroDeck.Plugin.Analyzers" Version="3.1.0" PrivateAssets="all" />
+        <PackageReference Include="MacroDeck.Plugin.Hosting" Version="3.1.0" />
+        <PackageReference Include="MacroDeck.Plugin.Serilog" Version="3.1.0" />
+        <PackageReference Include="MacroDeck.Sdk" Version="3.1.0" />
+        <PackageReference Include="MacroDeck.Ui" Version="3.1.0" />
     </ItemGroup>
 
     <ItemGroup>
