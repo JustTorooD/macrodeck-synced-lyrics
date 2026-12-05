@@ -51,7 +51,10 @@ public static partial class Lyrics
     public const double WordSettleSeconds = 0.3;
 
     // The most words a line can have to be drawn word by word: each row of the widget has this many word slots.
-    public const int MaxWordsByWord = 14;
+    public const int MaxWordsByWord = 16;
+
+    // Ad-libs under a line are short, and a line with both at full length would pass Macro Deck's 64 KB update limit.
+    public const int MaxAdLibWordsByWord = 8;
 
     [GeneratedRegex(@"\[(\d+):(\d+(?:\.\d+)?)\]")]
     private static partial Regex Stamp();

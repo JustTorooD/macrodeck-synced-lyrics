@@ -11,8 +11,9 @@ A [Macro Deck 3](https://macro-deck.app) widget that shows the synced lyrics of 
 the previous, current and next line, sliding up as the song goes on.
 
 - **Word by word:** when the lyrics source times each word, the current line lights up and each word grows a
-  little as it is sung, ad-libs included. Lines of up to 14 words are drawn this way; longer ones, and lines from
-  sources without word timing, show whole. **Word by word** in the widget's settings turns it off.
+  little as it is sung, ad-libs included. Lines of up to 16 words, with up to 8 ad-lib words, are drawn this way;
+  longer ones, and lines from sources without word timing, show whole. **Word by word** in the widget's settings
+  turns it off.
 - **Ad-libs** (words in parentheses) appear as a smaller subtitle under their line. A line that is only an ad-lib
   is shown as a line of its own. KuGou writes ad-libs as separate lines without parentheses; when another source
   marks them, they go back under their line.

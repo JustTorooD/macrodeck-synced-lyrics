@@ -628,7 +628,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         bool Alone() => text(frame()) is { Main.Length: 0, AdLib.Length: > 0 };
 
         // The same for the ad-libs, each on its own: a source can time one and not the other.
-        bool AdLibByWord() => look.ByWord && slot == 0 && text(frame()) is { AdLib.Length: > 0, AdLibWords.Count: > 0 and <= Lyrics.MaxWordsByWord };
+        // A line that is only an ad-lib has no main words beside it, so it may use the main line's limit.
+        bool AdLibByWord() => look.ByWord && slot == 0 && text(frame()) is { AdLib.Length: > 0, AdLibWords.Count: > 0 } t
+            && t.AdLibWords.Count <= (t.Main.Length == 0 ? Lyrics.MaxWordsByWord : Lyrics.MaxAdLibWordsByWord);
 
         UiStack Text(string size, double fontSize, int maxLines, int rows) => new()
         {
