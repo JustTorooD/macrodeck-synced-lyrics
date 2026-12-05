@@ -343,7 +343,7 @@ public static partial class Lyrics
             .OrderByDescending(c => c.Count)
             .ThenByDescending(c => c.Any(o => string.Equals(o.Upload.Title, title, StringComparison.OrdinalIgnoreCase)))
             .ThenBy(c => c.Min(o => EndGap(o.Times)))
-            .ThenByDescending(c => c.Count == 0 ? 0 : c.Max(o => o.Times.Length))
+            .ThenByDescending(c => c.Max(o => o.Times.Length))
             .FirstOrDefault() ?? [];
         return cluster
             .Select(c => c.Upload)
