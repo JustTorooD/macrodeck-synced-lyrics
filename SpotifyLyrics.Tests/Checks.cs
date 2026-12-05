@@ -185,6 +185,12 @@ public sealed class Checks
         Eq(string.Join("/", Lyrics.Rows(ws, 2).Select(r => string.Join(" ", r.Select(x => x.Text)))), "I've been on my own/for long enough");
         Eq(Lyrics.Rows(ws, 1).Count, 1);
         Eq(Lyrics.Rows(ws[..1], 3).Count, 1);
+
+        // A short ad-lib stays on one row under a line split in two; one wider than a row of its line takes two.
+        var ido = new LyricText("I've been on my own for long enough", "I do", ws, [new(0, 1, "I"), new(1, 2, "do")]);
+        Eq(Lyrics.AdLibRows(ido, 2, 0.65), 1);
+        Eq(Lyrics.AdLibRows(ido with { Main = "Oh" }, 2, 0.65), 2);
+        Eq(Lyrics.AdLibRows(ido with { Main = "Oh" }, 1, 0.65), 1);
         Eq(Lyrics.WordGrowth(ws[0], -0.1), 0.0);
         Eq(Lyrics.WordGrowth(ws[0], 0.5), 1.0);
         Eq(Lyrics.WordGrowth(ws[0], 1 + Lyrics.WordSettleSeconds), 0.0);

@@ -654,7 +654,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = $"hw{row}",
                     Condition = ByWord,
-                    Content = () => WordRow($"r{row}", t => t.Words, row, rows, fontSize),
+                    Content = () => WordRow($"r{row}", t => t.Words, row, () => rows, fontSize),
                 }),
                 new UiWhen
                 {
@@ -662,12 +662,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     Condition = () => text(frame()).AdLib.Length > 0 && !Alone() && !AdLibByWord(),
                     Content = () => Run("ad", t => t.AdLib, fontSize * AdLibSize, 2, UiComponentTextRoles.Secondary, look.Secondary),
                 },
-                // Ad-libs are short: two rows at most, as the subtitle wraps to two lines at most.
+                // Ad-libs are short: two rows at most, and only when one row would be wider than the line above.
                 .. Enumerable.Range(0, Math.Min(rows, 2)).Select(row => new UiWhen
                 {
                     Key = $"aw{row}",
-                    Condition = () => !Alone() && AdLibByWord(),
-                    Content = () => WordRow($"a{row}", t => t.AdLibWords, row, Math.Min(rows, 2), fontSize * AdLibSize),
+                    Condition = () => !Alone() && AdLibByWord() && row < Lyrics.AdLibRows(text(frame()), rows, AdLibSize),
+                    Content = () => WordRow($"a{row}", t => t.AdLibWords, row, () => Lyrics.AdLibRows(text(frame()), rows, AdLibSize), fontSize * AdLibSize),
                 }),
                 // A line that is only an ad-lib, as "(Von, Von)" between verses, is drawn as the line itself: a subtitle
                 // under nothing read as a gap in the lyrics. Separate whens, because a when keeps the content it made.
@@ -681,7 +681,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = $"lw{row}",
                     Condition = () => Alone() && AdLibByWord(),
-                    Content = () => WordRow($"l{row}", t => t.AdLibWords, row, rows, fontSize),
+                    Content = () => WordRow($"l{row}", t => t.AdLibWords, row, () => rows, fontSize),
                 }),
             ],
         };
@@ -690,7 +690,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         // size on its own. Rows are filled from Lyrics.Rows; unused slots are left out.
         // Words are plain text in the row, which every client lays out alike; a zoom transform around each word drew
         // them all on one spot on the PC client and one under the other on the iPad.
-        UiStack WordRow(string key, Func<LyricText, IReadOnlyList<LyricWord>?> timed, int row, int rows, double fontSize)
+        UiStack WordRow(string key, Func<LyricText, IReadOnlyList<LyricWord>?> timed, int row, Func<int> rows, double fontSize)
         {
             // The same list for the same line: splitting again on every read would be wasted work each frame.
             IReadOnlyList<LyricWord>? splitFor = null;
@@ -701,7 +701,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 if (!ReferenceEquals(words, splitFor))
                 {
                     splitFor = words;
-                    var split = words is { Count: > 0 } ? Lyrics.Rows(words, rows) : [];
+                    var split = words is { Count: > 0 } ? Lyrics.Rows(words, rows()) : [];
                     items = row < split.Count ? split[row] : [];
                 }
 

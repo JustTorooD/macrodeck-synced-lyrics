@@ -163,6 +163,14 @@ public static partial class Lyrics
         return result;
     }
 
+    /// <summary>
+    /// Rows for a line's ad-libs drawn word by word under a main line split into <paramref name="rows"/>: one while the
+    /// ad-lib, at <paramref name="size"/> of the main text, is no wider than a main row, so "I do" never becomes
+    /// "I" over "do"; two at most, as the subtitle wraps to two lines at most.
+    /// </summary>
+    public static int AdLibRows(LyricText text, int rows, double size) =>
+        rows <= 1 || text.AdLib.Length * size <= (double)text.Main.Length / rows ? 1 : Math.Min(2, text.AdLibWords?.Count ?? 1);
+
     /// <summary>How much bigger a word is drawn at this point in the song: it grows as it is sung, then settles back.</summary>
     public static double WordGrowth(LyricWord word, double clock)
     {
