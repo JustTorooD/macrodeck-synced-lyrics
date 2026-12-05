@@ -41,11 +41,50 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
         DefaultRequestHeaders = { { "User-Agent", "SpotifyLyricsForMacroDeck" } },
     };
 
+    /// <summary>Where picked lyrics are kept between plays; null until the plugin's storage is known.</summary>
+    public LyricsCache? Cache { get; set; }
+
     /// <summary>
     /// Lyrics from the chosen source, or the version most sources agree on. Empty when no source has synced lyrics;
     /// throws when every source failed to answer, so the caller can try again later.
     /// </summary>
     public async Task<IReadOnlyList<LyricLine>> FetchAsync(Track track, string choice, CancellationToken token)
+    {
+        var cache = Cache;
+        if (cache is not null && await TryCacheAsync(() => cache.ReadAsync(track, choice, DateTimeOffset.Now, token)) is { Count: > 0 } saved)
+        {
+            return saved;
+        }
+
+        var lines = await FetchFromSourcesAsync(track, choice, token);
+        // "No synced lyrics" is not kept: a source may add them later.
+        if (cache is not null && lines.Count > 0)
+        {
+            await TryCacheAsync(async () =>
+            {
+                await cache.WriteAsync(track, choice, lines, DateTimeOffset.Now, token);
+                return lines;
+            });
+        }
+
+        return lines;
+    }
+
+    // A storage problem must never cost the lyrics: it is logged and the sources are used instead.
+    private async Task<IReadOnlyList<LyricLine>?> TryCacheAsync(Func<Task<IReadOnlyList<LyricLine>?>> use)
+    {
+        try
+        {
+            return await use();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogInformation(ex, "Saved lyrics could not be used");
+            return null;
+        }
+    }
+
+    private async Task<IReadOnlyList<LyricLine>> FetchFromSourcesAsync(Track track, string choice, CancellationToken token)
     {
         string[] wanted = choice == LyricsChoices.Auto
             ? [.. LyricsChoices.Lrcmux, LyricsChoices.Lrclib, LyricsChoices.Unison, LyricsChoices.LrcRed]
@@ -58,7 +97,19 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
             throw new HttpRequestException("No lyrics source could be reached.");
         }
 
-        return Lyrics.Pick(candidates, await reference)?.Lines ?? [];
+        var picked = Lyrics.Pick(candidates, await reference);
+        if (picked is null || !picked.Lines.Any(l => l.Text.Words is not null) || picked.Lines.Any(l => l.Text.AdLib.Length > 0))
+        {
+            return picked?.Lines ?? [];
+        }
+
+        // Word-timed lyrics with no ad-lib at all may have them as lines of their own: other sources mark them.
+        var helpers = choice == LyricsChoices.Auto
+            ? candidates
+            : [.. (await Task.WhenAll(new[] { "ytmusic", "deezer", LyricsChoices.Lrclib }.Where(s => s != choice).Select(s => TryFetchAsync(s, track, token)))).OfType<LyricsCandidate>()];
+        return Lyrics.BorrowAdLibs(picked.Lines, helpers
+            .Where(c => c != picked && (Lyrics.Agree(c.Lines, picked.Lines) || Lyrics.Agree(picked.Lines, c.Lines)))
+            .Select(c => c.Lines));
     }
 
     /// <summary>
@@ -108,8 +159,9 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
             };
             return new LyricsCandidate(source, lines);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException
-            || (ex is TaskCanceledException && !token.IsCancellationRequested))
+        // Any failure, not only network and JSON ones: lyrics that are not valid XML or an LRC time too large to read
+        // must cost this source only, or the whole fetch fails and the song never gets lyrics.
+        catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
         {
             logger.LogInformation(ex, "Lyrics source {Source} did not answer", source);
             return null;
@@ -150,7 +202,16 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
 
         return Lyrics.FromLines(root.GetProperty("lines").EnumerateArray()
             .Where(l => l.TryGetProperty("start", out var start) && start.ValueKind == JsonValueKind.Number)
-            .Select(l => (l.GetProperty("start").GetInt64() / 1000.0, l.GetProperty("text").GetString() ?? "")));
+            .Select(l => (
+                l.GetProperty("start").GetInt64() / 1000.0,
+                l.GetProperty("text").GetString() ?? "",
+                l.TryGetProperty("words", out var words) && words.ValueKind == JsonValueKind.Array
+                    ? words.EnumerateArray()
+                        .Where(w => w.TryGetProperty("start", out var s) && s.ValueKind == JsonValueKind.Number
+                            && w.TryGetProperty("end", out var e) && e.ValueKind == JsonValueKind.Number)
+                        .Select(w => (w.GetProperty("start").GetInt64() / 1000.0, w.GetProperty("end").GetInt64() / 1000.0, w.GetProperty("text").GetString() ?? ""))
+                        .ToList()
+                    : (IEnumerable<(double, double, string)>?)null)));
     }
 
     /// <summary>
@@ -227,8 +288,30 @@ public sealed class LyricsSources(ILogger logger) : IDisposable
         return Lyrics.FromLines(lines.EnumerateArray()
             .Where(l => (!l.TryGetProperty("timed", out var timed) || timed.ValueKind != JsonValueKind.False)
                 && l.TryGetProperty("begin", out var begin) && begin.ValueKind == JsonValueKind.Number)
-            .Select(l => (l.GetProperty("begin").GetDouble(), l.GetProperty("text").GetString() ?? "")));
+            .Select(l => (
+                l.GetProperty("begin").GetDouble(),
+                l.GetProperty("text").GetString() ?? "",
+                l.TryGetProperty("words", out var words) && words.ValueKind == JsonValueKind.Array ? (IEnumerable<(double, double, string)>?)LrcRedPieces(words) : null)));
     }
+
+    // lrc.red's words are lists of syllables; the last syllable of each word gets the space that ends it.
+    private static List<(double Start, double End, string Text)> LrcRedPieces(JsonElement words) =>
+        [.. words.EnumerateArray()
+            .Where(w => w.ValueKind == JsonValueKind.Array)
+            .SelectMany(w =>
+            {
+                var syllables = w.EnumerateArray()
+                    .Where(s => s.TryGetProperty("begin", out var b) && b.ValueKind == JsonValueKind.Number
+                        && s.TryGetProperty("end", out var e) && e.ValueKind == JsonValueKind.Number)
+                    .Select(s => (s.GetProperty("begin").GetDouble(), s.GetProperty("end").GetDouble(), s.TryGetProperty("text", out var t) ? t.GetString() ?? "" : ""))
+                    .ToList();
+                if (syllables.Count > 0)
+                {
+                    syllables[^1] = syllables[^1] with { Item3 = syllables[^1].Item3 + " " };
+                }
+
+                return syllables;
+            })];
 
     private async Task<IReadOnlyList<LyricLine>> FetchLrclibAsync(Track track, CancellationToken token)
     {

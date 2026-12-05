@@ -1,11 +1,13 @@
-using System.Text.Json;
 using MacroDeck.Ui.Runtime;
 using Microsoft.Extensions.Logging;
 
 namespace SpotifyLyrics;
 
-/// <summary>Follows one song source with one lyrics choice while at least one widget using them is shown.</summary>
-public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice) : IDisposable
+/// <summary>
+/// Follows one song source with one lyrics choice while at least one widget using them is shown, showing the lyrics
+/// <paramref name="delay"/> seconds later than the song's position (earlier when negative).
+/// </summary>
+public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null) : IDisposable
 {
     // Macro Deck accepts 30 updates per second for one widget; this stays just under it.
     private static readonly TimeSpan SlideTick = TimeSpan.FromMilliseconds(36);
@@ -13,9 +15,13 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
     private static readonly LyricsFrame NotPlaying = LyricsFrame.Message("") with { Logo = 1 };
 
+    // A changed setting closes the widget's old session around when it opens the new one, in either order.
+    private static readonly TimeSpan HandOverTime = TimeSpan.FromSeconds(5);
+
     private readonly Lock _gate = new();
     private readonly System.Diagnostics.Stopwatch _frames = System.Diagnostics.Stopwatch.StartNew();
     private int _viewers;
+    private DateTimeOffset _stoppedAt = DateTimeOffset.MinValue;
     private CancellationTokenSource? _running;
     private TimeSpan _nextFrame;
 
@@ -35,6 +41,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             }
 
             _running = new CancellationTokenSource();
+            variables?.Claim(this);
             var token = _running.Token;
             _ = Task.Run(() => RunAsync(token), token);
         }
@@ -47,7 +54,68 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             if (--_viewers == 0)
             {
                 _running?.Cancel();
+                _stoppedAt = DateTimeOffset.UtcNow;
+                variables?.Release(this);
             }
+        }
+    }
+
+    /// <summary>True when no widget has shown this engine for a minute, so it can be dropped.</summary>
+    public bool Idle
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _viewers == 0 && _stoppedAt != DateTimeOffset.MinValue && DateTimeOffset.UtcNow - _stoppedAt > TimeSpan.FromMinutes(1);
+            }
+        }
+    }
+
+    /// <summary>Fetches the song's lyrics again, after the saved ones were forgotten.</summary>
+    public void Reload() => _song = null;
+
+    private string Choice => lyricsChoice;
+
+    /// <summary>
+    /// Takes over the song <paramref name="other"/> shows lyrics for, so a widget whose settings just changed keeps
+    /// its lyrics instead of showing the logo and loading them again. Only while this engine is stopped, and only when
+    /// the other uses the same lyrics source and shows lyrics now or did a moment ago.
+    /// </summary>
+    public void ContinueFrom(LyricsEngine other)
+    {
+        if (other == this || other.Choice != lyricsChoice)
+        {
+            return;
+        }
+
+        lock (other._gate)
+        {
+            if (other._viewers == 0 && DateTimeOffset.UtcNow - other._stoppedAt > HandOverTime)
+            {
+                return;
+            }
+        }
+
+        // Song first: the loop clears the lines before it changes the song, so a song read here never gets the
+        // lines of the next one.
+        var song = other._song;
+        var lines = other._lines;
+        if (song is null || lines.Count == 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_viewers > 0)
+            {
+                return;
+            }
+
+            _song = song;
+            _lines = lines;
+            Frame.Value = other.Frame.Peek();
         }
     }
 
@@ -98,6 +166,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             {
                 _song = null;
                 _lines = [];
+                variables?.Publish(this, "", "", "", "");
                 // A problem is text to read, so the logo makes way for it; plain silence shows the logo.
                 var problem = source.Problem;
                 logo = LyricsFrame.StepLogo(logo, playing: problem is not null, elapsed);
@@ -110,8 +179,9 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             var key = $"{track.Artist}|{track.Title}";
             if (key != _song || DateTimeOffset.Now >= retryAt)
             {
-                _song = key;
+                // Lines before song, for ContinueFrom.
                 _lines = [];
+                _song = key;
                 retryAt = DateTimeOffset.MaxValue;
                 // Not "♪": that mark means an instrumental break, and loading must not look like one.
                 Show(LyricsFrame.Message("Loading lyrics"));
@@ -132,8 +202,9 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                             Show(LyricsFrame.Message("No synced lyrics"));
                         }
                     }
-                    catch (Exception ex) when (ex is HttpRequestException or JsonException
-                        || (ex is TaskCanceledException && !token.IsCancellationRequested))
+                    // Any failure, not only network ones: the song is already marked as loaded, so an error let through
+                    // here would leave "Loading lyrics" up until the next song.
+                    catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
                     {
                         logger.LogWarning(ex, "Could not load lyrics; trying again");
                         Show(LyricsFrame.Message("Lyrics unavailable"));
@@ -146,12 +217,18 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
 
             logo = LyricsFrame.StepLogo(logo, playback.Playing, elapsed);
             // Equal frames send nothing: the state compares records by value.
-            Show(_lines.Count > 0 ? Lyrics.FrameAt(_lines, playback.Position.TotalSeconds) : Frame.Peek());
+            Show(_lines.Count > 0 ? Lyrics.FrameAt(_lines, playback.Position.TotalSeconds - delay) : Frame.Peek());
+            var shown = _lines.Count > 0 ? Frame.Peek() : null;
+            variables?.Publish(this, track.Title, track.Artist, Words(shown?.Current), Words(shown?.Next));
 
-            var moving = Frame.Peek().Progress < 1 || logo != (playback.Playing ? 0 : 1);
+            // A line being sung word by word keeps its words growing and settling at the full frame rate.
+            var moving = Frame.Peek().Progress < 1 || Frame.Peek().Clock >= 0 || logo != (playback.Playing ? 0 : 1);
             await Task.Delay(moving ? NextFrame() : IdleTick, token);
         }
     }
+
+    // A line that is only an ad-lib, as "(Von)", is its ad-lib.
+    private static string Words(LyricText? text) => text is null ? "" : text.Main.Length > 0 ? text.Main : text.AdLib;
 
     // Windows timers tick every ~15.6 ms, so a plain 36 ms wait lasts ~47 ms. Waiting until the next point
     // on a 36 ms schedule mixes short and long waits that average out to 36 ms.

@@ -3,8 +3,14 @@ using System.Text.RegularExpressions;
 
 namespace SpotifyLyrics;
 
-/// <summary>A line's main words, and its ad-libs (the words in parentheses). Either can be empty.</summary>
-public sealed record LyricText(string Main, string AdLib)
+/// <summary>One sung word: when it starts and ends, in seconds, and its text.</summary>
+public sealed record LyricWord(double Start, double End, string Text);
+
+/// <summary>
+/// A line's main words, and its ad-libs (the words in parentheses). Either can be empty. Words and AdLibWords hold
+/// each word's own timing when the source has it, else null.
+/// </summary>
+public sealed record LyricText(string Main, string AdLib, IReadOnlyList<LyricWord>? Words = null, IReadOnlyList<LyricWord>? AdLibWords = null)
 {
     public static LyricText Empty { get; } = new("", "");
 }
@@ -18,9 +24,10 @@ public sealed record LyricsCandidate(string Source, IReadOnlyList<LyricLine> Lin
 
 /// <summary>
 /// The lines around the current one, how far the slide to it has come (0 to 1),
-/// and how far the Spotify logo has replaced the lines (0 lyrics, 1 logo).
+/// how far the Spotify logo has replaced the lines (0 lyrics, 1 logo), and the song's position while the current
+/// line's words are being sung (-1 once they all have been, or when the line has no word timing).
 /// </summary>
-public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricText Current, LyricText Next, double Progress, double Logo = 0)
+public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricText Current, LyricText Next, double Progress, double Logo = 0, double Clock = -1)
 {
     public const double LogoSeconds = 0.6;
 
@@ -39,6 +46,13 @@ public static partial class Lyrics
     public const double SlideSeconds = 0.6;
     public const string Instrumental = "♪";
 
+    // How long a sung word takes to grow, and to settle back after its end (see DESIGN.md, Motion).
+    public const double WordGrowSeconds = 0.15;
+    public const double WordSettleSeconds = 0.3;
+
+    // The most words a line can have to be drawn word by word: each row of the widget has this many word slots.
+    public const int MaxWordsByWord = 14;
+
     [GeneratedRegex(@"\[(\d+):(\d+(?:\.\d+)?)\]")]
     private static partial Regex Stamp();
 
@@ -48,9 +62,117 @@ public static partial class Lyrics
     [GeneratedRegex(@"\s+(?=[,.;:!?])|(?<=\s)\s+")]
     private static partial Regex ExtraSpace();
 
-    /// <summary>Lines from a source that already split them, sorted by time. An empty text is a break.</summary>
-    public static IReadOnlyList<LyricLine> FromLines(IEnumerable<(double Seconds, string Text)> lines) =>
-        [.. lines.Select(l => new LyricLine(l.Seconds, Split(l.Text.Trim()))).OrderBy(l => l.Time)];
+    /// <summary>
+    /// Lines with their timed pieces (words or syllables, in seconds), sorted by time. A piece that neither ends nor
+    /// the next one starts with a space is part of the same word, as lrc.red and Unison split "e" + "nough".
+    /// </summary>
+    public static IReadOnlyList<LyricLine> FromLines(IEnumerable<(double Seconds, string Text, IEnumerable<(double Start, double End, string Text)>? Pieces)> lines) =>
+        [.. lines.Select(l =>
+            {
+                var text = Split(l.Text.Trim());
+                return new LyricLine(l.Seconds, l.Pieces is null ? text : text with
+                {
+                    Words = Words(l.Pieces, text.Main),
+                    AdLibWords = text.AdLib.Length > 0 ? Words(l.Pieces, text.AdLib, adLib: true) : null,
+                });
+            })
+            .OrderBy(l => l.Time)];
+
+    /// <summary>
+    /// The main words of a line from its timed pieces, leaving out what is in parentheses; with <paramref name="adLib"/>,
+    /// only what is in parentheses (the ad-libs). Null when the pieces do not spell <paramref name="text"/>, so a source
+    /// whose words and line disagree shows the line only.
+    /// </summary>
+    public static IReadOnlyList<LyricWord>? Words(IEnumerable<(double Start, double End, string Text)> pieces, string text, bool adLib = false)
+    {
+        var words = new List<LyricWord>();
+        var depth = 0;
+        var open = false;
+        foreach (var (start, end, raw) in pieces)
+        {
+            var kept = new System.Text.StringBuilder();
+            foreach (var c in raw)
+            {
+                if (c == '(' || (c == ')' && depth > 0))
+                {
+                    depth += c == '(' ? 1 : -1;
+                    // Each parenthesis ends an ad-lib word, so "(oh)(yeah)" is two.
+                    kept.Append(adLib ? " " : "");
+                }
+                else if ((depth == 0) != adLib)
+                {
+                    kept.Append(c);
+                }
+            }
+
+            var piece = kept.ToString();
+            var glued = open && piece.Length > 0 && !char.IsWhiteSpace(piece[0]);
+            var word = piece.Trim();
+            // A censored word ("****") or "&" is a word of its own, not punctuation of the word before.
+            var isWord = word.Any(char.IsLetterOrDigit) || word.Contains('*') || word == "&";
+            if (word.Length > 0)
+            {
+                if (glued || (words.Count > 0 && !isWord))
+                {
+                    // A syllable or trailing punctuation joins the word before it.
+                    words[^1] = new LyricWord(words[^1].Start, Math.Max(words[^1].End, end), words[^1].Text + word);
+                }
+                else if (isWord)
+                {
+                    words.Add(new LyricWord(start, Math.Max(start, end), word));
+                }
+            }
+
+            open = word.Length > 0 ? !char.IsWhiteSpace(piece[^1]) : open && piece.Length == 0;
+        }
+
+        return words.Count > 0 && Letters(string.Concat(words.Select(w => w.Text))) == Letters(text) ? words : null;
+    }
+
+    /// <summary>
+    /// Words split into at most <paramref name="rows"/> rows of about equal length, for a line drawn word by word.
+    /// Fewer rows when there are fewer words.
+    /// </summary>
+    public static IReadOnlyList<IReadOnlyList<LyricWord>> Rows(IReadOnlyList<LyricWord> words, int rows)
+    {
+        var total = words.Sum(w => w.Text.Length + 1.0);
+        var result = new List<IReadOnlyList<LyricWord>>();
+        var row = new List<LyricWord>();
+        double seen = 0;
+        foreach (var word in words)
+        {
+            // A word goes on the next row once its middle passes this row's share of the text.
+            if (row.Count > 0 && result.Count < rows - 1 && seen + ((word.Text.Length + 1) / 2.0) > total * (result.Count + 1) / rows)
+            {
+                result.Add(row);
+                row = [];
+            }
+
+            row.Add(word);
+            seen += word.Text.Length + 1;
+        }
+
+        if (row.Count > 0)
+        {
+            result.Add(row);
+        }
+
+        return result;
+    }
+
+    /// <summary>How much bigger a word is drawn at this point in the song: it grows as it is sung, then settles back.</summary>
+    public static double WordGrowth(LyricWord word, double clock)
+    {
+        if (clock < word.Start)
+        {
+            return 0;
+        }
+
+        static double EaseOut(double t) => 1 - Math.Pow(1 - Math.Clamp(t, 0, 1), 3);
+        return clock < word.End
+            ? EaseOut((clock - word.Start) / WordGrowSeconds)
+            : EaseOut((clock - word.Start) / WordGrowSeconds) * (1 - EaseOut((clock - word.End) / WordSettleSeconds));
+    }
 
     /// <summary>
     /// Lines of a TTML document (Apple Music's format, used by Unison): one per paragraph, at its begin time.
@@ -60,18 +182,61 @@ public static partial class Lyrics
     {
         var document = System.Xml.Linq.XDocument.Parse(ttml, System.Xml.Linq.LoadOptions.PreserveWhitespace);
         return FromLines(document.Descendants().Where(e => e.Name.LocalName == "p")
-            .Select(p => (Seconds: TtmlSeconds((string?)p.Attribute("begin")), Text: TtmlText(p)))
+            .Select(p => (Seconds: TtmlSeconds((string?)p.Attribute("begin")), Text: TtmlText(p), Pieces: TtmlPieces(p)))
             .Where(l => l.Seconds is not null)
-            .Select(l => (l.Seconds!.Value, l.Text)));
+            .Select(l => (l.Seconds!.Value, l.Text, l.Pieces.Count > 0 ? (IEnumerable<(double, double, string)>?)l.Pieces : null)));
+
+        // Timed spans in order, each with the space that follows it. Background vocals are put in parentheses, as in
+        // TtmlText, so they become the ad-lib's words.
+        static List<(double, double, string)> TtmlPieces(System.Xml.Linq.XElement element)
+        {
+            var pieces = new List<(double Start, double End, string Text)>();
+            Walk(element);
+            return pieces;
+
+            void Walk(System.Xml.Linq.XElement parent)
+            {
+                foreach (var node in parent.Nodes())
+                {
+                    if (node is System.Xml.Linq.XText text && pieces.Count > 0)
+                    {
+                        pieces[^1] = pieces[^1] with { Text = pieces[^1].Text + text.Value };
+                    }
+                    else if (node is System.Xml.Linq.XElement background && IsBackground(background))
+                    {
+                        var first = pieces.Count;
+                        Walk(background);
+                        if (pieces.Count > first && !TtmlText(background).Trim().StartsWith('('))
+                        {
+                            pieces[first] = pieces[first] with { Text = " (" + pieces[first].Text };
+                            pieces[^1] = pieces[^1] with { Text = pieces[^1].Text.TrimEnd() + ") " };
+                        }
+                    }
+                    else if (node is System.Xml.Linq.XElement span)
+                    {
+                        if (span.Elements().Any())
+                        {
+                            Walk(span);
+                        }
+                        else if (TtmlSeconds((string?)span.Attribute("begin")) is { } start)
+                        {
+                            pieces.Add((start, TtmlSeconds((string?)span.Attribute("end")) ?? start, span.Value));
+                        }
+                    }
+                }
+            }
+        }
 
         static string TtmlText(System.Xml.Linq.XElement element) => string.Concat(element.Nodes().Select(node => node switch
         {
             System.Xml.Linq.XText text => text.Value,
-            System.Xml.Linq.XElement span when span.Attributes().Any(a => a.Name.LocalName == "role" && a.Value == "x-bg")
+            System.Xml.Linq.XElement span when IsBackground(span)
                 => TtmlText(span).Trim() is { Length: > 0 } bg && !bg.StartsWith('(') ? $" ({bg}) " : $" {TtmlText(span)} ",
             System.Xml.Linq.XElement span => TtmlText(span),
             _ => "",
         })).ReplaceLineEndings(" ");
+
+        static bool IsBackground(System.Xml.Linq.XElement span) => span.Attributes().Any(a => a.Name.LocalName == "role" && a.Value == "x-bg");
     }
 
     /// <summary>
@@ -161,8 +326,9 @@ public static partial class Lyrics
             // The same lines at the same times are one upload copied around, not uploaders agreeing: count each once.
             // Copies differ in tags and spacing, so compare what would be shown.
             .OrderByDescending(u => string.Equals(u.Title, title, StringComparison.OrdinalIgnoreCase))
-            .DistinctBy(u => string.Join('\n', Parse(u.Synced).Select(l => FormattableString.Invariant($"{l.Time:0.00}|{l.Text}"))))
-            .Select(u => (Upload: u, Times: Parse(u.Synced).Where(l => l.Text.Main != Instrumental).Select(l => l.Time).ToArray()))
+            .Select(u => (Upload: u, Lines: Parse(u.Synced)))
+            .DistinctBy(u => string.Join('\n', u.Lines.Select(l => FormattableString.Invariant($"{l.Time:0.00}|{l.Text}"))))
+            .Select(u => (u.Upload, Times: u.Lines.Where(l => l.Text.Main != Instrumental).Select(l => l.Time).ToArray()))
             .Where(c => c.Times.Length > 0)
             .ToList();
 
@@ -227,6 +393,8 @@ public static partial class Lyrics
             // With support, the best text wins ties.
             return scored
                 .OrderByDescending(s => s.Support)
+                // Of versions that keep the same time, one with each word's timing can be drawn word by word.
+                .ThenByDescending(s => s.Candidate.Lines.Count(l => l.Text.Words is not null) * 2 >= s.Candidate.Lines.Count(l => l.Text.Main != Instrumental))
                 .ThenBy(s => Rank(s.Candidate.Source, ["deezer", "ytmusic", "lrcred", "unison", "lrclib", "kugou"]))
                 .First().Candidate;
         }
@@ -239,6 +407,43 @@ public static partial class Lyrics
         return trusted.OrderBy(c => Rank(c.Source, ["lrclib", "lrcred", "deezer", "ytmusic", "unison", "kugou"])).FirstOrDefault();
 
         static int Rank(string source, string[] order) => Array.IndexOf(order, source) is >= 0 and var i ? i : order.Length;
+    }
+
+    /// <summary>
+    /// Lines that another source has as an ad-lib at that time become the timed ad-lib of the line before them:
+    /// KuGou, the only source with word timing for some songs, writes "(pop out)" as a line of its own and without
+    /// parentheses. <paramref name="others"/> must keep time with <paramref name="lines"/>.
+    /// </summary>
+    public static IReadOnlyList<LyricLine> BorrowAdLibs(IReadOnlyList<LyricLine> lines, IEnumerable<IReadOnlyList<LyricLine>> others)
+    {
+        // An ad-lib can be sung anywhere until the next line of its source, and sources start lines up to a second apart.
+        var adLibs = others
+            .SelectMany(o => o.Select((l, i) => (From: l.Time - 1, To: (i + 1 < o.Count ? o[i + 1].Time : l.Time + 10) + 1, Words: WordKeys(l.Text.AdLib))))
+            .Where(a => a.Words.Length > 0)
+            .ToList();
+        var result = new List<LyricLine>(lines.Count);
+        foreach (var line in lines)
+        {
+            var words = WordKeys(line.Text.Main);
+            if (result.Count > 0 && result[^1] is { Text: { AdLib.Length: 0, Main.Length: > 0 } and not { Main: Instrumental } } last
+                && line.Text.AdLib.Length == 0 && words.Length > 0
+                && adLibs.Any(a => line.Time >= a.From && line.Time <= a.To && SameWords(words, a.Words)))
+            {
+                result[^1] = last with { Text = last.Text with { AdLib = line.Text.Main, AdLibWords = line.Text.Words } };
+                continue;
+            }
+
+            result.Add(line);
+        }
+
+        return result;
+
+        // A censored word, "****" or "f**k", stands for any word.
+        static string[] WordKeys(string text) =>
+            [.. text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(w => w.Contains('*') ? "*" : Letters(w)).Where(k => k.Length > 0)];
+
+        static bool SameWords(string[] a, string[] b) =>
+            a.Length == b.Length && a.Zip(b).All(p => p.First == p.Second || p.First == "*" || p.Second == "*");
     }
 
     /// <summary>The share of one version's distinct lines that also appear in another, ignoring case and punctuation.</summary>
@@ -307,7 +512,10 @@ public static partial class Lyrics
 
         var t = index < 0 ? 1 : Math.Clamp((seconds - lines[index].Time) / SlideSeconds, 0, 1);
         var eased = 1 - Math.Pow(1 - t, 3);
-        return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), eased);
+        // The song's position only while a word of this line is still growing or settling, so a finished line stops sending updates.
+        LyricWord[] timed = index >= 0 ? [.. lines[index].Text.Words ?? [], .. lines[index].Text.AdLibWords ?? []] : Array.Empty<LyricWord>();
+        var clock = timed.Length > 0 && seconds < timed.Max(w => w.End) + WordSettleSeconds ? seconds : -1;
+        return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), eased, Clock: clock);
 
         // The slot just before the first line is the intro.
         LyricText At(int i) =>

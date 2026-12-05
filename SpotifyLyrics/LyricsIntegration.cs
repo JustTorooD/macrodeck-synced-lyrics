@@ -24,21 +24,37 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // 0.32: three lines fit the tile with room for each to wrap onto two lines (see DESIGN.md, Layout).
     private const double LineStep = 0.32;
 
+    // How much bigger a word is drawn at the top of its growth: enough to see, small enough that the room its row keeps
+    // for it stays a fifth of a word.
+    private const double WordGrowth = 0.15;
+
+    // Words' worth of growth a row holds room for: a word settles while the next one grows, so two can be grown at once,
+    // the settling one about half way.
+    private const double SpareWords = 1.5;
+
+    // Ad-libs at 65% of their line's size: small enough to read as its subtitle, large enough to read at a glance.
+    private const double AdLibSize = 0.65;
+
     // Widget data keys; the settings fields write them, so they must never change.
     private const string SongSourceKey = "songSource";
     private const string LyricsSourceKey = "lyricsSource";
     private const string ClientIdKey = "spotifyClientId";
     private const string ReduceMotionKey = "reduceMotion";
+    private const string WordSyncKey = "wordSync";
+    private const string TextColorKey = "textColor";
+    private const string DelayKey = "lyricsDelay";
 
     private static readonly LyricsFrame Sample = new(
         LyricText.Empty, new("Previous line", ""), new("Current line", "ad-lib"), new("Next line", ""), 1);
 
     private readonly ILogger _logger;
     private readonly LyricsSources _lyrics;
+    private readonly LyricsVariables _variables;
     private readonly WindowsPlayback _windows = new();
     private readonly SpotifyAccount _account;
     private readonly SpotifyPlayback _spotify;
     private readonly Dictionary<string, LyricsEngine> _engines = [];
+    private LyricsEngine? _lastEngine;
     private readonly Lock _enginesGate = new();
 
     // Known before registration finishes, so a deck that asks for the widget at startup is not refused.
@@ -48,6 +64,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     {
         _logger = logger;
         _lyrics = new LyricsSources(logger);
+        _variables = new LyricsVariables(logger);
         _account = new SpotifyAccount(logger);
         _spotify = new SpotifyPlayback(_account, logger);
     }
@@ -63,7 +80,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         new() { Kind = UiSurfaceKinds.Config, SessionMode = UiSessionModes.Exclusive },
     ];
 
-    public Task InitializeAsync(IIntegrationContext context) => _account.LoadAsync(context.Storage, CancellationToken.None);
+    public async Task InitializeAsync(IIntegrationContext context)
+    {
+        _lyrics.Cache = new LyricsCache(context.Storage);
+        await _account.LoadAsync(context.Storage, CancellationToken.None);
+        await _variables.AttachAsync(context.Variables);
+    }
 
     public async Task InitializeAsync(IWidgetTypeProviderContext context, CancellationToken cancellationToken)
     {
@@ -76,11 +98,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {"type":"object","properties":{
                       "backgroundColor":{"type":"string"},"border":{"type":"object"},
                       "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},
-                      "reduceMotion":{"type":"boolean"}}}
+                      "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},
+                      "lyricsDelay":{"type":"number"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
                     """,
                 HasConfiguration: true)
             {
-                AppearanceProperties = [WidgetAppearanceProperty.BackgroundColor],
+                AppearanceProperties = [WidgetAppearanceProperty.BackgroundColor, WidgetAppearanceProperty.Font],
             },
             cancellationToken);
         _widgetType = registration.WidgetTypeId;
@@ -133,15 +156,32 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     {
         var song = SongSources.Read(ReadString(data, SongSourceKey));
         var choice = LyricsChoices.Read(ReadString(data, LyricsSourceKey));
+        var delay = ReadDelay(data);
         lock (_enginesGate)
         {
-            var key = $"{song}|{choice}";
+            // The delay is part of the key: widgets set to different delays cannot share one timing.
+            var key = FormattableString.Invariant($"{song}|{choice}|{delay}");
+
+            // Every delay tried makes an engine; ones no widget uses any more would pile up until Macro Deck closes.
+            foreach (var (oldKey, old) in _engines.Where(e => e.Key != key && e.Value != _lastEngine && e.Value.Idle).ToList())
+            {
+                old.Dispose();
+                _engines.Remove(oldKey);
+            }
+
             if (!_engines.TryGetValue(key, out var engine))
             {
                 IPlaybackSource source = song == SongSources.Spotify ? _spotify : _windows;
-                _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice);
+                _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables);
             }
 
+            // A changed setting can land on another engine; it picks up the song the widget was showing.
+            if (_lastEngine is { } last)
+            {
+                engine.ContinueFrom(last);
+            }
+
+            _lastEngine = engine;
             return engine;
         }
     }
@@ -153,8 +193,15 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var choice = new UiState<string>(LyricsChoices.Read(ReadString(data, LyricsSourceKey)));
         var clientId = new UiState<string>(ReadString(data, ClientIdKey) ?? "");
         var status = new UiState<string>(_account.IsConnected ? "Connected to Spotify." : "Not connected.");
-        var reduceMotion = new UiState<bool>(data.ValueKind == JsonValueKind.Object
-            && data.TryGetProperty(ReduceMotionKey, out var still) && still.ValueKind == JsonValueKind.True);
+        var reduceMotion = new UiState<bool>(ReadBool(data, ReduceMotionKey, false));
+        var wordSync = new UiState<bool>(ReadBool(data, WordSyncKey, true));
+        var textColor = new UiState<string>(ReadString(data, TextColorKey) ?? "");
+        var delay = new UiState<double>(ReadDelay(data));
+        var appearance = UiWidgetAppearance.Read(data);
+        var font = new UiState<string>(appearance.FontFaceId ?? "");
+        var fontSize = new UiState<double>(appearance.FontSize is > 0 and var size ? size : 14);
+        var textAlign = new UiState<string>(appearance.TextAlign is "left" or "right" ? appearance.TextAlign : "center");
+        var saved = new UiState<string>("");
 
         return new UiWidgetConfiguration
         {
@@ -244,6 +291,72 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                             [.. LyricsChoices.All.Select(c => UiOption.Of(c.Id, LocalizedText.FromLiteral(c.Label)))]),
                         Binding = Bind.To(choice),
                     },
+                    new UiNumberInput
+                    {
+                        Key = DelayKey,
+                        Label = "Lyrics delay (seconds)",
+                        Description = "Lyrics early? Add delay. Lyrics late? Go below 0. Changes in steps of 0.1 s.",
+                        Min = UiValue.Of(-5.0),
+                        Max = UiValue.Of(5.0),
+                        Step = UiValue.Of(0.1),
+                        ShowSlider = UiValue.Of(true),
+                        Binding = Bind.To(delay),
+                    },
+                    new UiBooleanInput
+                    {
+                        Key = WordSyncKey,
+                        Label = "Word by word",
+                        Description = "When the lyrics time each word, light up and grow each word as it is sung.",
+                        Binding = Bind.To(wordSync),
+                    },
+                    new UiColorInput
+                    {
+                        Key = TextColorKey,
+                        Label = "Text colour",
+                        Description = "Colour of the current line. Leave empty for a colour that stays readable on the background.",
+                        Binding = Bind.To(textColor),
+                    },
+                    new UiConfigStack
+                    {
+                        Key = "saved",
+                        Children =
+                        [
+                            new UiProse
+                            {
+                                Key = "savedHelp",
+                                Text = "Lyrics are saved for 30 days, so a song played before loads at once. Wrong lyrics for a song? "
+                                    + "Forget the saved ones and they are fetched again. Variables for other buttons: "
+                                    + string.Join(", ", LyricsVariables.Names) + ".",
+                            },
+                            new UiConfigButton
+                            {
+                                Key = "forgetSaved",
+                                Label = "Forget saved lyrics",
+                                Events =
+                                [
+                                    UiEventHandler.OnAsync(UiConfigEvents.Activate, async token =>
+                                    {
+                                        if (_lyrics.Cache is { } cache)
+                                        {
+                                            await cache.ClearAsync(token);
+                                        }
+
+                                        // The song playing now is held in memory too, so wrong lyrics would stay until it changes.
+                                        lock (_enginesGate)
+                                        {
+                                            foreach (var engine in _engines.Values)
+                                            {
+                                                engine.Reload();
+                                            }
+                                        }
+
+                                        saved.Value = "Saved lyrics forgotten. Each song is fetched again when it next plays.";
+                                    }),
+                                ],
+                            },
+                            new UiProse { Key = "savedStatus", Text = UiText.From(() => saved.Value) },
+                        ],
+                    },
                     // A plugin cannot read the device's own reduced-motion setting, so the widget offers its own.
                     new UiBooleanInput
                     {
@@ -252,16 +365,61 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         Description = "Lines change in place and the logo only fades, without sliding, zooming or turning.",
                         Binding = Bind.To(reduceMotion),
                     },
-                    // Macro Deck's own background colour and border fields.
+                    // Macro Deck's own background colour and border fields. Its font fields are written out below instead,
+                    // because they come with a label position field that has no meaning for lyrics.
                     UiWidgetAppearance.Section(
                         data,
                         UiWidgetAppearanceFields.BackgroundColor
                             | UiWidgetAppearanceFields.TransparentBackground
                             | UiWidgetAppearanceFields.Border),
+                    // Under Macro Deck's own keys, so UiWidgetAppearance.Read finds them.
+                    new UiDynamicChoiceInput
+                    {
+                        Key = UiWidgetAppearanceKeys.FontFaceId,
+                        Label = "Font",
+                        OptionsSourceId = UiValue.Of(UiWidgetAppearanceKeys.FontsOptionsSource),
+                        DynamicOptions = UiValue.Of(true),
+                        Binding = Bind.To(font),
+                    },
+                    new UiNumberInput
+                    {
+                        Key = UiWidgetAppearanceKeys.FontSize,
+                        Label = "Font size",
+                        Description = "14 is the normal size.",
+                        Min = UiValue.Of(7.0),
+                        Max = UiValue.Of(21.0),
+                        Step = UiValue.Of(1.0),
+                        ShowSlider = UiValue.Of(true),
+                        Binding = Bind.To(fontSize),
+                    },
+                    new UiChoiceInput
+                    {
+                        Key = UiWidgetAppearanceKeys.TextAlign,
+                        Label = "Text align",
+                        Segmented = UiValue.Of(true),
+                        Options = UiValue.Of<IReadOnlyList<UiOption>>(
+                        [
+                            UiOption.Of("left", LocalizedText.FromLiteral("Left")),
+                            UiOption.Of("center", LocalizedText.FromLiteral("Centre")),
+                            UiOption.Of("right", LocalizedText.FromLiteral("Right")),
+                        ]),
+                        Binding = Bind.To(textAlign),
+                    },
                 ],
             },
         };
     }
+
+    private static bool ReadBool(JsonElement data, string key, bool absent) =>
+        data.ValueKind == JsonValueKind.Object && data.TryGetProperty(key, out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? value.ValueKind == JsonValueKind.True
+            : absent;
+
+    // Seconds the lyrics are held back, rounded to the field's 0.1 s steps and kept to its range.
+    private static double ReadDelay(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object && data.TryGetProperty(DelayKey, out var value) && value.ValueKind == JsonValueKind.Number
+            ? Math.Round(Math.Clamp(value.GetDouble(), -5, 5), 1)
+            : 0;
 
     private static string? ReadString(JsonElement data, string key) =>
         data.ValueKind == JsonValueKind.Object && data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
@@ -271,30 +429,55 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     /// <summary>
     /// How the tile draws its text and motion. Null colours mean the theme's own text roles, which stay readable on
     /// the tile's own face. Shadow is for a background whose colour is unknown; Still turns the slides and turns off.
+    /// ByWord draws a word-timed line word by word; Font is Macro Deck's font id, null for the theme's.
+    /// Scale and Align come from the font size and text align fields.
     /// </summary>
-    private sealed record Look(string? Primary, string? Secondary, bool Shadow, bool Still);
+    private sealed record Look(string? Primary, string? Secondary, bool Shadow, bool Still, bool ByWord, string? Font,
+        double Scale = 1, string Align = UiComponentAlignments.Center);
+
+    // Macro Deck's font size is in points, 14 by default for a button's label; the lyrics grow or shrink by the same
+    // ratio. Kept to half and one and a half times: past that the lines run into each other.
+    private static double ScaleFor(double? fontSize) => fontSize is > 0 and var size ? Math.Clamp(size / 14, 0.5, 1.5) : 1;
+
+    // Text align left or right lines the lyrics up on that side; centred is the default (see DESIGN.md, Identity).
+    private static string AlignFor(string? textAlign) => textAlign switch
+    {
+        "left" => UiComponentAlignments.Start,
+        "right" => UiComponentAlignments.End,
+        _ => UiComponentAlignments.Center,
+    };
+
 
     // The background sits on a root stack because only there does "transparent" also hide the tile's own face.
     // A change of the stored settings reopens the session, so reading them once is enough.
     private static UiStack Tile(UiSurface surface, Func<LyricsFrame> frame)
     {
         var data = UiWidgetSurface.Data(surface);
-        var background = UiWidgetAppearance.Read(data).BackgroundColor;
+        var appearance = UiWidgetAppearance.Read(data);
+        var background = appearance.BackgroundColor;
         var colours = background is { Length: > 0 } ? Lyrics.ReadableText(background) : null;
+        // The user's own text colour is used as given; without a known background, the lines around get it at 70%.
+        var picked = ReadString(data, TextColorKey) is { } c && System.Text.RegularExpressions.Regex.IsMatch(c, "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$") ? c : null;
         var look = new Look(
-            colours?.Primary,
-            colours?.Secondary,
+            picked ?? colours?.Primary,
+            colours?.Secondary ?? (picked is null ? null : picked[..7] + "b3"),
             Shadow: background is { Length: > 0 } && colours is null,
-            Still: data.ValueKind == JsonValueKind.Object && data.TryGetProperty(ReduceMotionKey, out var still) && still.ValueKind == JsonValueKind.True);
+            Still: ReadBool(data, ReduceMotionKey, false),
+            ByWord: ReadBool(data, WordSyncKey, true),
+            Font: appearance.FontFaceId is { Length: > 0 } font ? font : null,
+            Scale: ScaleFor(appearance.FontSize),
+            Align: AlignFor(appearance.TextAlign));
+        // Keys along the lyrics are one or two letters: every update names a node by its whole path of keys, and a line
+        // drawn word by word has a node for each word in each of its four layouts.
         var root = Root(surface, frame, look) with { Fill = true };
         return background is { Length: > 0 }
-            ? new UiStack { Key = "background", Background = UiValue.Of(background), Children = [root] }
-            : new UiStack { Key = "background", Children = [root] };
+            ? new UiStack { Key = "b", Background = UiValue.Of(background), Children = [root] }
+            : new UiStack { Key = "b", Children = [root] };
     }
 
     private static UiResponsive Root(UiSurface surface, Func<LyricsFrame> frame, Look look) => new()
     {
-        Key = "root",
+        Key = "r",
         Default = new UiStack
         {
             Key = "tooNarrow",
@@ -307,6 +490,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     Key = "hint",
                     Text = "Make this widget 2 columns wide",
                     Size = 0.12,
+                    FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),
                     Role = look.Primary is null ? UiValue.Of(UiComponentTextRoles.Primary) : UiValue.None<string>(),
                     Color = look.Primary is { } colour ? UiValue.Of(colour) : UiValue.None<string>(),
                     Shadow = look.Shadow ? UiValue.Of(true) : UiValue.None<bool>(),
@@ -323,34 +507,15 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 MinWidth = 2,
                 Content = new UiLayer
                 {
-                    Key = "stage",
+                    Key = "s",
+                    // The lines sit straight in the stage: each wrapper around them is two more levels in the tree
+                    // Macro Deck receives, which may be at most 32 levels deep, and a line drawn word by word is deep.
                     Children =
                     [
-                        // The lyrics fade and lift away while the logo takes their place.
-                        new UiModifier
-                        {
-                            Key = "lyricsFade",
-                            Opacity = UiValue.From(() => 1 - Ease(frame().Logo)),
-                            Child = new UiTransform
-                            {
-                                Key = "lyricsLift",
-                                OffsetY = UiValue.From(() => look.Still ? 0 : -0.15 * Ease(frame().Logo)),
-                                Children =
-                                [
-                                    new UiLayer
-                                    {
-                                        Key = "lines",
-                                        Children =
-                                        [
-                                            Line(surface, look, "outgoing", -2, frame, f => f.Outgoing),
-                                            Line(surface, look, "previous", -1, frame, f => f.Previous),
-                                            Line(surface, look, "current", 0, frame, f => f.Current),
-                                            Line(surface, look, "next", 1, frame, f => f.Next),
-                                        ],
-                                    },
-                                ],
-                            },
-                        },
+                        Line(surface, look, "o", -2, frame, f => f.Outgoing),
+                        Line(surface, look, "p", -1, frame, f => f.Previous),
+                        Line(surface, look, "c", 0, frame, f => f.Current),
+                        Line(surface, look, "n", 1, frame, f => f.Next),
                         Logo(frame, look),
                     ],
                 },
@@ -429,49 +594,206 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         return new UiTransform
         {
             Key = key,
-            OffsetY = UiValue.From(() => Offset() * LineStep),
+            // Every line also lifts away while the logo takes its place.
+            OffsetY = UiValue.From(() => (Offset() * LineStep) - (look.Still ? 0 : 0.15 * Ease(frame().Logo))),
             // Neighbours at 75% size: the current line stands out by size as well as colour.
             Zoom = UiValue.From(() => 1 - (0.25 * Math.Min(1, Math.Abs(Offset())))),
+            // Lyrics lined up on one side shrink towards that side, so the lines keep one edge.
+            OriginX = look.Align == UiComponentAlignments.Start ? UiValue.Of(0.0)
+                : look.Align == UiComponentAlignments.End ? UiValue.Of(1.0) : UiValue.None<double>(),
             Children =
             [
                 new UiModifier
                 {
-                    Key = key + "Fade",
-                    Opacity = UiValue.From(() => Fade(Math.Abs(Offset()))),
+                    Key = "f",
+                    // And fades away with the lift.
+                    Opacity = UiValue.From(() => Fade(Math.Abs(Offset())) * (1 - Ease(frame().Logo))),
                     // Wrapped text does not shrink, so the first layout that needs no ellipsis is drawn.
                     Child = new UiFirstFit
                     {
-                        Key = key + "Fit",
+                        Key = "t",
                         // Sizes are fractions of the tile, so a bigger tile gets bigger text; each step trades size
                         // for one more line, so a long line shrinks instead of being cut (see DESIGN.md, Type).
-                        Children = [Text("large", 0.11, 2), Text("medium", 0.085, 3), Text("small", 0.065, 4)],
+                        // A line drawn word by word cannot wrap, so it is split into rows: one row at the large size first.
+                        Children = [Text("l1", 0.11 * look.Scale, 2, 1), Text("l2", 0.11 * look.Scale, 2, 2), Text("m", 0.085 * look.Scale, 3, 3), Text("s", 0.065 * look.Scale, 4, 4)],
                     },
                 },
             ],
         };
 
-        UiStack Text(string size, double fontSize, int maxLines) => new()
+        // Only the current line is drawn word by word, and only when its source timed each word.
+        // A longer line than the word slots hold is shown whole instead.
+        bool ByWord() => look.ByWord && slot == 0 && text(frame()) is { Main.Length: > 0, Words.Count: > 0 and <= Lyrics.MaxWordsByWord };
+
+        bool Alone() => text(frame()) is { Main.Length: 0, AdLib.Length: > 0 };
+
+        // The same for the ad-libs, each on its own: a source can time one and not the other.
+        bool AdLibByWord() => look.ByWord && slot == 0 && text(frame()) is { AdLib.Length: > 0, AdLibWords.Count: > 0 and <= Lyrics.MaxWordsByWord };
+
+        UiStack Text(string size, double fontSize, int maxLines, int rows) => new()
         {
             Key = size,
             Justify = UiComponentJustify.Center,
+            // No cross-axis align here: rows and text keep the full width, and their own justify and align place the
+            // words. A centred stack sized each row to its measured words, which the PC client measured too narrow,
+            // and it squeezed the words into each other.
             Padding = UiWidgetSafeArea.For(surface),
             Children =
             [
                 new UiWhen
                 {
-                    Key = "hasMain",
-                    Condition = () => text(frame()).Main.Length > 0,
-                    Content = () => Run("main", t => t.Main, fontSize, maxLines, mainRole, mainColour),
+                    Key = "hm",
+                    Condition = () => text(frame()).Main.Length > 0 && !ByWord(),
+                    Content = () => Run("mn", t => t.Main, fontSize, maxLines, mainRole, mainColour),
                 },
+                // The rows sit straight in this stack, with no stack of their own, to keep the tree shallow.
+                .. Enumerable.Range(0, rows).Select(row => new UiWhen
+                {
+                    Key = $"hw{row}",
+                    Condition = ByWord,
+                    Content = () => WordRow($"r{row}", t => t.Words, row, rows, fontSize),
+                }),
                 new UiWhen
                 {
-                    Key = "hasAdLib",
-                    Condition = () => text(frame()).AdLib.Length > 0,
-                    // 65%: small enough to read as a subtitle of its line, large enough to read at a glance.
-                    Content = () => Run("adLib", t => t.AdLib, fontSize * 0.65, 2, UiComponentTextRoles.Secondary, look.Secondary),
+                    Key = "ha",
+                    Condition = () => text(frame()).AdLib.Length > 0 && !Alone() && !AdLibByWord(),
+                    Content = () => Run("ad", t => t.AdLib, fontSize * AdLibSize, 2, UiComponentTextRoles.Secondary, look.Secondary),
                 },
+                // Ad-libs are short: two rows at most, as the subtitle wraps to two lines at most.
+                .. Enumerable.Range(0, Math.Min(rows, 2)).Select(row => new UiWhen
+                {
+                    Key = $"aw{row}",
+                    Condition = () => !Alone() && AdLibByWord(),
+                    Content = () => WordRow($"a{row}", t => t.AdLibWords, row, Math.Min(rows, 2), fontSize * AdLibSize),
+                }),
+                // A line that is only an ad-lib, as "(Von, Von)" between verses, is drawn as the line itself: a subtitle
+                // under nothing read as a gap in the lyrics. Separate whens, because a when keeps the content it made.
+                new UiWhen
+                {
+                    Key = "hl",
+                    Condition = () => Alone() && !AdLibByWord(),
+                    Content = () => Run("al", t => t.AdLib, fontSize, maxLines, mainRole, mainColour),
+                },
+                .. Enumerable.Range(0, rows).Select(row => new UiWhen
+                {
+                    Key = $"lw{row}",
+                    Condition = () => Alone() && AdLibByWord(),
+                    Content = () => WordRow($"l{row}", t => t.AdLibWords, row, rows, fontSize),
+                }),
             ],
         };
+
+        // One row of the current line's words, in fixed slots: a repeat's items must be text leaves, and a word changes
+        // size on its own. Rows are filled from Lyrics.Rows; unused slots are left out.
+        // Words are plain text in the row, which every client lays out alike; a zoom transform around each word drew
+        // them all on one spot on the PC client and one under the other on the iPad.
+        UiStack WordRow(string key, Func<LyricText, IReadOnlyList<LyricWord>?> timed, int row, int rows, double fontSize)
+        {
+            // The same list for the same line: splitting again on every read would be wasted work each frame.
+            IReadOnlyList<LyricWord>? splitFor = null;
+            IReadOnlyList<LyricWord> items = [];
+            IReadOnlyList<LyricWord> Items()
+            {
+                var words = timed(text(frame()));
+                if (!ReferenceEquals(words, splitFor))
+                {
+                    splitFor = words;
+                    var split = words is { Count: > 0 } ? Lyrics.Rows(words, rows) : [];
+                    items = row < split.Count ? split[row] : [];
+                }
+
+                return items;
+            }
+
+            string Longest() => Items().MaxBy(w => w.Text.Length)?.Text ?? "";
+
+            // A growing word widens its row, and a wider row made the deck's first-fit layout pick two rows until the
+            // word shrank again, so the line jumped down and back up. An invisible copy of the row's longest word holds
+            // room for the growth and shrinks by as much as the words grow, so the row keeps one width. It sits on the
+            // side away from the alignment, half on each side when centred, so resting words line up with plain lines.
+            // Widths are taken as proportional to letters, close enough for a spare of a fifth of a word.
+            double Spare()
+            {
+                var longest = Math.Max(1, Longest().Length);
+                var grown = Items().Sum(w => Growth(w) * w.Text.Length / longest);
+                return Math.Max(0.001, WordGrowth * (SpareWords - grown));
+            }
+
+            // Node ids are capped at 128 characters and a word sits deep in the tree, so its keys are one or two letters.
+            return new UiStack
+            {
+                Key = key,
+                Direction = UiComponentDirections.Horizontal,
+                // The alignment names are the justify names for start, center and end.
+                Justify = look.Align,
+                // Bottoms in line, so a growing word rises. The row keeps the height of a resting word, so rows sit as close
+                // as wrapped lines do and never move; a growing word reaches up over the row's top for a moment.
+                Align = UiComponentAlignments.End,
+                MainSize = fontSize * 1.15,
+                Gap = fontSize * 0.3,
+                Children =
+                [
+                    .. look.Align == UiComponentAlignments.Start ? [] : new[] { SpareRun("sa") },
+                    .. Enumerable.Range(0, Lyrics.MaxWordsByWord).Select(slot => new UiWhen
+                    {
+                        Key = $"s{slot}",
+                        Condition = () => slot < Items().Count,
+                        Content = () => Word($"g{slot}", () => Items()[slot], fontSize),
+                    }),
+                    .. look.Align == UiComponentAlignments.End ? [] : new[] { SpareRun("sb") },
+                ],
+            };
+
+            UiWhen SpareRun(string key)
+            {
+                var share = look.Align == UiComponentAlignments.Center ? 0.5 : 1;
+                return new UiWhen
+                {
+                    Key = key,
+                    Condition = () => !look.Still && Items().Count > 0,
+                    Content = () => new UiTextRun
+                    {
+                        // A when's key is not part of its content's id, so the side goes here.
+                        Key = key + "x",
+                        Text = UiText.From(Longest),
+                        Size = UiSize.From(() => UiLength.OfBasis(fontSize * share * Spare())),
+                        Weight = UiComponentTextWeights.Bold,
+                        FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),
+                        Color = UiValue.Of("#00000000"),
+                        MaxLines = 1,
+                        Wrap = UiValue.Of(false),
+                    },
+                };
+            }
+        }
+
+        double Growth(LyricWord word) => look.Still || frame().Clock < 0 ? 0 : Lyrics.WordGrowth(word, frame().Clock);
+
+        // A word lights up when its time comes, and grows a little while it is sung, then settles back (see DESIGN.md,
+        // Motion). With reduced motion it only lights up.
+        UiTextRun Word(string key, Func<LyricWord> word, double fontSize)
+        {
+            bool Sung() => frame().Clock < 0 || frame().Clock >= word().Start;
+            return new UiTextRun
+            {
+                // A when's key is not part of its content's id, so the slot number goes here.
+                Key = key,
+                Text = UiText.From(() => word().Text),
+                Size = UiSize.From(() => UiLength.OfBasis(fontSize * (1 + (WordGrowth * Growth(word()))))),
+                Weight = UiComponentTextWeights.Bold,
+                FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),
+                // Words still to come use the colour of the lines around, which keeps the contrast minimum.
+                Role = look.Primary is null
+                    ? UiValue.From(() => Sung() ? UiComponentTextRoles.Primary : UiComponentTextRoles.Secondary)
+                    : UiValue.None<string>(),
+                Color = look.Primary is { } primary
+                    ? UiValue.From(() => Sung() ? primary : look.Secondary!)
+                    : UiValue.None<string>(),
+                Shadow = look.Shadow ? UiValue.Of(true) : UiValue.None<bool>(),
+                MaxLines = 1,
+                Wrap = UiValue.Of(false),
+            };
+        }
 
         UiTextRun Run(string runKey, Func<LyricText, string> part, double fontSize, int maxLines, string role, string? colour) => new()
         {
@@ -480,11 +802,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             Size = fontSize,
             // Bold: the deck is read at a glance from arm's length, where regular weight thins out (see DESIGN.md, Type).
             Weight = UiComponentTextWeights.Bold,
+            FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),
             // A colour picked against the user's background replaces the theme's role.
             Role = colour is null ? UiValue.Of(role) : UiValue.None<string>(),
             Color = colour is null ? UiValue.None<string>() : UiValue.Of(colour),
             Shadow = look.Shadow ? UiValue.Of(true) : UiValue.None<bool>(),
-            Align = UiComponentAlignments.Center,
+            Align = look.Align,
             Wrap = UiValue.Of(true),
             MaxLines = maxLines,
         };

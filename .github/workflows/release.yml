@@ -5,7 +5,20 @@ on:
     types: [published]
 
 jobs:
+  # The checks are a console program, which the publish workflow cannot run itself (see run-tests below).
+  test:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project SpotifyLyrics.Tests
+
   publish:
+    needs: test
     uses: Macro-Deck-App/GitHub-Actions/.github/workflows/publish-plugin.yml@v1
     permissions:
       contents: read

@@ -26,7 +26,13 @@ public static class SongSources
 /// <summary>The Spotify app on this PC, through the media controls Windows shows for it.</summary>
 public sealed class WindowsPlayback : IPlaybackSource
 {
+    // The song's details are a call to another process; the engine reads playback every frame, the details change
+    // once a song. shortcut: a new song can show the old one's lines for up to 250 ms; read every frame if that shows.
+    private static readonly TimeSpan MediaMaxAge = TimeSpan.FromMilliseconds(250);
+
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
+    private GlobalSystemMediaTransportControlsSessionMediaProperties? _media;
+    private DateTimeOffset _mediaAt;
 
     public string? Problem => null;
 
@@ -40,7 +46,12 @@ public sealed class WindowsPlayback : IPlaybackSource
             return null;
         }
 
-        var media = await session.TryGetMediaPropertiesAsync();
+        if (_media is null || DateTimeOffset.Now - _mediaAt > MediaMaxAge)
+        {
+            (_media, _mediaAt) = (await session.TryGetMediaPropertiesAsync(), DateTimeOffset.Now);
+        }
+
+        var media = _media;
         var timeline = session.GetTimelineProperties();
         var playing = session.GetPlaybackInfo().PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
         var position = timeline.Position;

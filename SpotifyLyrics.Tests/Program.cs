@@ -23,7 +23,7 @@ Eq(Lyrics.FrameAt(l, 20).Progress, 0.0);
 Eq(Lyrics.FrameAt(l, 99).Outgoing, T("two"));
 
 // Lines from a source that already split them (lrcmux).
-var fl = Lyrics.FromLines([(12.5, "b (yo)"), (3.0, "a"), (20, "")]);
+var fl = Lyrics.FromLines([Line(12.5, "b (yo)"), Line(3.0, "a"), Line(20, "")]);
 Eq(fl.Count, 3);
 Eq(fl[0].Text.Main, "a");
 Eq(fl[1].Text, new LyricText("b", "yo"));
@@ -113,7 +113,8 @@ var ttml = Lyrics.ParseTtml("""
     """);
 Eq(ttml.Count, 2);
 Eq(ttml[0].Time, 3.5);
-Eq(ttml[0].Text, new LyricText("Hello there", "yeah"));
+Eq(ttml[0].Text with { Words = null, AdLibWords = null }, new LyricText("Hello there", "yeah"));
+Eq(string.Join("|", ttml[0].Text.Words!.Select(x => x.Text)), "Hello|there");
 Eq(ttml[1].Time, 62.25);
 Eq(Lyrics.TtmlSeconds("01:00:01.5"), 3601.5);
 Eq(Lyrics.TtmlSeconds("4.2s"), 4.2);
@@ -147,6 +148,158 @@ Eq(LyricsFrame.StepLogo(0, false, TimeSpan.FromSeconds(0.3)), 0.5);
 Eq(LyricsFrame.StepLogo(0.9, false, TimeSpan.FromSeconds(1)), 1.0);
 Eq(LyricsFrame.StepLogo(0.1, true, TimeSpan.FromSeconds(1)), 0.0);
 
+// Word timing: syllables join their word, ad-libs in parentheses are left out, and words must spell the line.
+// The ad-libs get their own words, each parenthesis ending one.
+var w = Lyrics.Words([(1, 1.2, "long "), (1.2, 1.3, "e"), (1.3, 1.8, "nough "), (1.8, 2, "(oh) "), (2, 2.5, "now,")], "long enough now,");
+Eq(string.Join("|", w!.Select(x => $"{x.Text}@{x.Start}-{x.End}")), "long@1-1.2|enough@1.2-1.8|now,@2-2.5");
+Eq(string.Join("|", Lyrics.Words([(1, 1.2, "long "), (1.8, 2, "(oh) "), (2, 2.5, "now")], "oh", adLib: true)!.Select(x => $"{x.Text}@{x.Start}")), "oh@1.8");
+Eq(string.Join("|", Lyrics.Words([(1, 1.2, "go"), (1.2, 1.4, "(yeah"), (1.4, 1.6, "ah)"), (1.6, 2, "(oh)")], "yeahah, oh", adLib: true)!.Select(x => x.Text)), "yeahah|oh");
+Eq(Lyrics.Words([(1, 2, "other ")], "long enough"), null);
+Eq(Lyrics.Words([(1, 2, "Yeah"), (2, 3, "!")], "Yeah!")?.Count, 1);
+Eq(Lyrics.Words([(1, 1.5, "Lyin' "), (1.5, 2, "****")], "Lyin' ****")?.Count, 2);
+var wl = Lyrics.FromLines([(1.0, "a b (c)", (IEnumerable<(double, double, string)>?)[(1, 1.5, "a "), (1.5, 2, "b "), (2, 3, "(c)")])]);
+Eq(wl[0].Text.AdLib, "c");
+Eq(wl[0].Text.Words?.Count, 2);
+Eq(string.Join("|", wl[0].Text.AdLibWords!.Select(x => $"{x.Text}@{x.Start}")), "c@2");
+
+// TTML word spans, background vocals as an ad-lib with its own word timing, in parentheses or not.
+var tt = Lyrics.ParseTtml("""<tt><body><div><p begin="1.0"><span begin="1.0" end="1.4">Hel</span><span begin="1.4" end="1.8">lo</span> <span begin="1.8" end="2.5">you</span> <span ttm:role="x-bg" xmlns:ttm="m"><span begin="2" end="3">(ooh)</span></span></p></div></body></tt>""");
+Eq(tt[0].Text.Main, "Hello you");
+Eq(tt[0].Text.AdLib, "ooh");
+Eq(string.Join("|", tt[0].Text.Words!.Select(x => x.Text)), "Hello|you");
+Eq(string.Join("|", tt[0].Text.AdLibWords!.Select(x => $"{x.Text}@{x.Start}")), "ooh@2");
+var backing = Lyrics.ParseTtml("""<tt><body><div><p begin="1.0"><span begin="1.0" end="1.5">Go</span> <span ttm:role="x-bg" xmlns:ttm="m"><span begin="1.5" end="1.8">oh</span> <span begin="1.8" end="2">yeah</span></span></p></div></body></tt>""");
+Eq(backing[0].Text.AdLib, "oh yeah");
+Eq(string.Join("|", backing[0].Text.Words!.Select(x => x.Text)), "Go");
+Eq(string.Join("|", backing[0].Text.AdLibWords!.Select(x => x.Text)), "oh|yeah");
+
+// Rows of about equal length; the frame carries the song position only while words still move.
+var ws = "I've been on my own for long enough".Split(' ').Select((t, i) => new LyricWord(i, i + 1, t)).ToList();
+Eq(string.Join("/", Lyrics.Rows(ws, 2).Select(r => string.Join(" ", r.Select(x => x.Text)))), "I've been on my own/for long enough");
+Eq(Lyrics.Rows(ws, 1).Count, 1);
+Eq(Lyrics.Rows(ws[..1], 3).Count, 1);
+Eq(Lyrics.WordGrowth(ws[0], -0.1), 0.0);
+Eq(Lyrics.WordGrowth(ws[0], 0.5), 1.0);
+Eq(Lyrics.WordGrowth(ws[0], 1 + Lyrics.WordSettleSeconds), 0.0);
+var timed = new List<LyricLine> { new(0, new LyricText("I've been", "", ws[..2])), new(5, T("next")) };
+Eq(Lyrics.FrameAt(timed, 1.5).Clock, 1.5);
+Eq(Lyrics.FrameAt(timed, 2.5).Clock, -1.0);
+Eq(Lyrics.FrameAt(timed, 6).Clock, -1.0);
+
+// Sources that keep the same time: the one with word timing wins.
+var lineOnly = new LyricsCandidate("deezer", Lyrics.FromLines([Line(1.0, "a"), Line(5.0, "b")]));
+var byWord = new LyricsCandidate("kugou", Lyrics.FromLines([(1.0, "a", (IEnumerable<(double, double, string)>?)[(1, 2, "a")]), (5.0, "b", [(5, 6, "b")])]));
+Eq(Lyrics.Pick([lineOnly, byWord])?.Source, "kugou");
+
+// KuGou writes ad-libs as lines of their own: another source's parentheses at that time fold them back, censored
+// words included; a line that only looks like an ad-lib elsewhere in the song stays.
+var kugou = Lyrics.FromLines([
+    (1.0, "Go get it", (IEnumerable<(double, double, string)>?)[(1, 1.5, "Go "), (1.5, 2, "get "), (2, 2.5, "it")]),
+    (3.0, "**** that", [(3, 3.5, "**** "), (3.5, 4, "that")]),
+    (5.0, "Next line", [(5, 6, "Next "), (6, 7, "line")]),
+    (20.0, "fuck that", [(20, 21, "fuck "), (21, 22, "that")])]);
+var folded = Lyrics.BorrowAdLibs(kugou, [Lyrics.FromLines([Line(1.2, "Go get it (fuck that)"), Line(5.1, "Next line"), Line(20, "Last")])]);
+Eq(folded.Count, 3);
+Eq(folded[0].Text.AdLib, "**** that");
+Eq(folded[0].Text.AdLibWords?.Count, 2);
+Eq(folded[2].Text.Main, "fuck that");
+
+// Saved lyrics: a round trip keeps the words, entries expire after 30 days, and forgetting removes them all.
+var store = new MemoryStorage();
+var cache = new LyricsCache(store);
+var song = new Track("Blinding Lights", "The Weeknd", "After Hours", TimeSpan.FromSeconds(200));
+var now = DateTimeOffset.Parse("2026-12-04T20:00:00+01:00", System.Globalization.CultureInfo.InvariantCulture);
+await cache.WriteAsync(song, "auto", wl, now, default);
+var back = await cache.ReadAsync(song, "auto", now.AddDays(29), default);
+Eq(back![0].Text with { Words = null, AdLibWords = null }, wl[0].Text with { Words = null, AdLibWords = null });
+Eq(string.Join("|", back[0].Text.Words!.Select(x => $"{x.Text}@{x.Start}")), "a@1|b@1.5");
+Eq(string.Join("|", back[0].Text.AdLibWords!.Select(x => $"{x.Text}@{x.Start}")), "c@2");
+Eq(await cache.ReadAsync(song, "auto", now.AddDays(31), default), null);
+Eq(await cache.ReadAsync(song, "lrclib", now, default), null);
+await cache.ClearAsync(default);
+Eq(await cache.ReadAsync(song, "auto", now, default), null);
+Eq(store.Count, 0);
+Eq(MacroDeck.Sdk.Storage.IntegrationStorageKeys.IsValid(LyricsCache.KeyFor(song, "auto")), true);
+Eq(LyricsVariables.Names.All(MacroDeck.Sdk.Variables.VariableNames.IsValid), true);
+
+// At most MaxSongs songs are kept: one more pushes out the first saved.
+var first = song with { Title = "Song 0" };
+for (var i = 0; i <= LyricsCache.MaxSongs; i++)
+{
+    await cache.WriteAsync(song with { Title = $"Song {i}" }, "auto", wl, now, default);
+}
+
+Eq(await cache.ReadAsync(first, "auto", now, default), null);
+Eq((await cache.ReadAsync(song with { Title = "Song 1" }, "auto", now, default))?.Count, wl.Count);
+Eq(store.Count, LyricsCache.MaxSongs + 1);
+
+// A song saved again counts as new: the next one pushed out is the oldest of the others.
+await cache.WriteAsync(song with { Title = "Song 1" }, "auto", wl, now, default);
+await cache.WriteAsync(song with { Title = "Song new" }, "auto", wl, now, default);
+Eq((await cache.ReadAsync(song with { Title = "Song 1" }, "auto", now, default))?.Count, wl.Count);
+Eq(await cache.ReadAsync(song with { Title = "Song 2" }, "auto", now, default), null);
+
+// What the widget sends must pass Macro Deck's own message checks: at most 32 levels deep, and each update well under
+// the 64 KB limit ("session.ping" is any type the reader knows; it checks every message alike). A new line of fourteen long words with fourteen ad-lib words (Lyrics.MaxWordsByWord each), in a picked font and colour, is the largest: about 57 KB.
+{
+    var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+    var surface = System.Text.Json.JsonSerializer.Deserialize<MacroDeck.Ui.Model.Surfaces.UiSurface>(
+        """{"kind":"widget","sessionMode":"shared","attributes":{"widgetType":"x","data":{"fontFaceId":"arial-400-5-oblique","textColor":"#22c55e","backgroundColor":"transparent","fontSize":21}}}""",
+        options)!;
+    IReadOnlyList<LyricWord> Each(string text, double at) => [.. text.Split(' ').Select((w, i) => new LyricWord(at + (i * 0.3), at + (i * 0.3) + 0.3, w))];
+    LyricText Timed(string text, double at) => new(text, "", Each(text, at));
+    const string adLibs = "everybody together tonight yeah whatever remember forever beautiful somewhere happened wanted yesterday wonderful understand";
+    var longest = Timed("everything everybody wanted somewhere tonight beautiful remember forever together whatever happened yesterday wonderful understand", 8)
+        with { AdLib = adLibs, AdLibWords = Each(adLibs, 8.1) };
+    var shorter = Timed("I've been on my own for long enough", 0);
+    var state = new MacroDeck.Ui.Runtime.UiState<LyricsFrame>(new(LyricText.Empty, LyricText.Empty, shorter, longest, 1, Clock: 0.5));
+    var tile = typeof(LyricsIntegration).GetMethod("Tile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+        .Invoke(null, [surface, (Func<LyricsFrame>)(() => state.Value)])!;
+    using var view = new MacroDeck.Ui.Runtime.UiView(surface, (MacroDeck.Ui.Dsl.UiElement)tile);
+    Sendable(new { sessionId = "s", tree = view.Tree });
+    view.DrainPatches();
+    // Then a line that is only an ad-lib, timed word by word, drawn at the line's own size.
+    var alone = new LyricText("", adLibs, null, Each(adLibs, 20));
+    foreach (var frame in new[] { state.Value with { Clock = 1.0 }, new LyricsFrame(LyricText.Empty, shorter, longest, LyricText.Empty, 0.3, Clock: 8.2), new LyricsFrame(shorter, longest, alone, LyricText.Empty, 0.3, Clock: 20.2) })
+    {
+        state.Value = frame;
+        foreach (var patch in view.DrainPatches())
+        {
+            Sendable(new { sessionId = "s", patch });
+        }
+    }
+
+    void Sendable(object arguments)
+    {
+        var envelope = new MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelope
+        {
+            Type = "session.ping", Id = "1", ProtocolVersion = 1, SentAt = DateTimeOffset.UtcNow,
+            Payload = System.Text.Json.JsonSerializer.SerializeToElement(new { kind = "k", operation = "o", arguments }, options),
+        };
+        var bytes = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeWriter.WriteToUtf8Bytes(envelope);
+        var read = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeReader.Read(bytes);
+        Eq(read.Succeeded ? "" : read.Error?.ToString(), "");
+        Eq(bytes.Length < 60 * 1024, true);
+    }
+}
+
+// The variables follow one engine: a second widget's engine waits until the first one stops.
+{
+    var api = System.Reflection.DispatchProxy.Create<MacroDeck.Sdk.Variables.IVariableApi, FakeVariables>();
+    var sent = ((FakeVariables)(object)api).Sent;
+    var variables = new LyricsVariables(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+    await variables.AttachAsync(api);
+    object a = new(), b = new();
+    variables.Claim(a);
+    variables.Publish(b, "B", "", "", "");
+    Eq(sent.Contains("B"), false);
+    variables.Publish(a, "A", "", "", "");
+    Eq(sent.Contains("A"), true);
+    variables.Release(a);
+    variables.Publish(b, "B", "", "", "");
+    Eq(sent.Contains("B"), true);
+}
+
 Console.WriteLine("All checks passed.");
 
 static void Eq<TValue>(TValue actual, TValue expected)
@@ -159,8 +312,61 @@ static void Eq<TValue>(TValue actual, TValue expected)
 
 static LyricText T(string text) => new(text, "");
 
+static (double, string, IEnumerable<(double, double, string)>?) Line(double seconds, string text) => (seconds, text, null);
+
 static LyricsUpload U(string title, string artist) => new(title, artist, 200, "[00:01]x");
 
 // Lines every 4 seconds, stretched by speed, so a sped up version has the same words at other times.
 static string Lrc(double speed, int count, string extra) => string.Join("\n", Enumerable.Range(1, count).Select(i =>
     FormattableString.Invariant($"[{(int)(i * 4 * speed) / 60:00}:{i * 4 * speed % 60:00.00}]w{i}{extra}")));
+
+
+// Macro Deck variables kept in memory: finds every name and records the values set.
+public class FakeVariables : System.Reflection.DispatchProxy
+{
+    public List<object> Sent { get; } = [];
+
+    protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+    {
+        switch (method!.Name)
+        {
+            case "GetByNameAsync":
+                return Task.FromResult<MacroDeck.Sdk.Variables.VariableHandle?>(
+                    new(Guid.NewGuid(), (string)args![0]!, MacroDeck.Sdk.Variables.VariableType.Text, "", null));
+            case "SetValueAsync":
+                lock (Sent)
+                {
+                    Sent.Add(args![1]!);
+                }
+
+                return Task.CompletedTask;
+            default:
+                throw new NotSupportedException(method.Name);
+        }
+    }
+}
+
+// Plugin storage kept in memory, for the saved-lyrics checks.
+sealed class MemoryStorage : MacroDeck.Sdk.Storage.IIntegrationStorage
+{
+    private readonly Dictionary<string, string> _items = [];
+
+    public int Count => _items.Count;
+
+    public Task<MacroDeck.Sdk.Storage.IntegrationStorageReadResult> ReadAsync(string key, Func<string, bool>? isValid, CancellationToken cancellationToken) =>
+        Task.FromResult(_items.TryGetValue(key, out var content)
+            ? isValid?.Invoke(content) != false ? MacroDeck.Sdk.Storage.IntegrationStorageReadResult.Found(content) : MacroDeck.Sdk.Storage.IntegrationStorageReadResult.Unreadable
+            : MacroDeck.Sdk.Storage.IntegrationStorageReadResult.Missing);
+
+    public Task WriteAsync(string key, string content, CancellationToken cancellationToken)
+    {
+        _items[key] = content;
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteAsync(string key, CancellationToken cancellationToken)
+    {
+        _items.Remove(key);
+        return Task.CompletedTask;
+    }
+}

@@ -10,12 +10,23 @@
 A [Macro Deck 3](https://macro-deck.app) widget that shows the synced lyrics of the song playing on Spotify:
 the previous, current and next line, sliding up as the song goes on.
 
-- **Ad-libs** (words in parentheses) appear as a smaller subtitle under their line.
+- **Word by word:** when the lyrics source times each word, the current line lights up and each word grows a
+  little as it is sung, ad-libs included. Lines of up to 14 words are drawn this way; longer ones, and lines from
+  sources without word timing, show whole. **Word by word** in the widget's settings turns it off.
+- **Ad-libs** (words in parentheses) appear as a smaller subtitle under their line. A line that is only an ad-lib
+  is shown as a line of its own. KuGou writes ad-libs as separate lines without parentheses; when another source
+  marks them, they go back under their line.
 - **Long lines** shrink to fit instead of being cut off.
 - When nothing is playing, the lyrics **fade into the plugin's own mark** (three lyric lines), and back when music resumes.
 - **Background colour, transparent background and border** are set in the widget's edit panel, like Macro Deck's own widgets.
-  Text switches to white or black, whichever stays readable on the colour you pick.
-- **Reduce motion** in the same panel turns off the sliding, zooming and turning.
+  Text switches to white or black, whichever stays readable on the colour you pick, or uses the **text colour** you set.
+- **Font, font size and text align** (left, centre or right) come from the same panel.
+- **Lyrics delay** moves the lyrics up to 5 seconds later or earlier, for a player or speaker that lags.
+- **Reduce motion** in the same panel turns off the sliding, zooming, turning and word growth.
+- **Saved lyrics:** each song's lyrics are kept for 30 days, so a song played before loads at once, even when the
+  sources are down. **Forget saved lyrics** clears them when a song has the wrong ones.
+- **Variables** for other buttons, scripts and overlays: `synced_lyrics_title`, `synced_lyrics_artist`,
+  `synced_lyrics_line` and `synced_lyrics_next`. They update while a lyrics widget is shown.
 
 Not affiliated with or endorsed by Spotify or Macro Deck.
 
@@ -34,7 +45,8 @@ them agree with:
 Every answer must be the same song (title and artist), and except for Unison, which gives no length, the same
 length to within a few seconds. When versions disagree, the one whose timing others share wins. If none share it,
 the words decide: for a remix or edit, the original song's lyrics are loaded only to tell which version's words
-belong to this song. You can also pick one source in the widget's **Lyrics source** setting.
+belong to this song. Of versions that agree, one that times each word is preferred, so it can be drawn word by
+word. You can also pick one source in the widget's **Lyrics source** setting.
 
 ## Where the song comes from
 
@@ -71,7 +83,8 @@ Requires Macro Deck 3.0.5 or later and the .NET 10 runtime (Windows).
 
 For each song, its title, artist, album and length are sent to lrcmux.dev, lrclib.net, lrc.red and
 unison.boidu.dev. Nothing about you or your account is sent to them. With the Spotify account option, the plugin
-talks to Spotify with your login, only to read what is playing.
+talks to Spotify with your login, only to read what is playing. Saved lyrics stay in the plugin's own Macro Deck
+storage on your PC.
 
 ## Build
 

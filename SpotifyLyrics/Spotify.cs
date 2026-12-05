@@ -114,7 +114,8 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
             SetAccess(answer);
             return "Connected to Spotify.";
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException
+        // SocketException: the browser's connection to the login page can drop while it is answered.
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or IOException or SocketException
             || (ex is OperationCanceledException && !token.IsCancellationRequested))
         {
             logger.LogWarning(ex, "Spotify login failed");
