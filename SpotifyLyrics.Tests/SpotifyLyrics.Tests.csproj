@@ -1,14 +1,22 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-    <!-- Checks the lyrics rules and the widget's messages. Run it with "dotnet run" in this folder before packing; the release runs it too. -->
+    <!-- Checks the lyrics rules and the widget's messages with "dotnet test"; the Store build runs them too. -->
     <PropertyGroup>
-        <OutputType>Exe</OutputType>
+        <IsPackable>false</IsPackable>
+        <IsTestProject>true</IsTestProject>
         <!-- The plugin's own framework, to build its widget and check what it sends. -->
         <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
         <EnableWindowsTargeting>true</EnableWindowsTargeting>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
     </PropertyGroup>
+
+    <!-- The versions the official Macro Deck plugin template uses. -->
+    <ItemGroup>
+        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.0" />
+        <PackageReference Include="NUnit" Version="4.3.2" />
+        <PackageReference Include="NUnit3TestAdapter" Version="5.0.0" />
+    </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="..\SpotifyLyrics\SpotifyLyrics.csproj" />

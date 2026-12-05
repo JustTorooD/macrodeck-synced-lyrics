@@ -51,7 +51,10 @@ public static partial class Lyrics
     public const double WordSettleSeconds = 0.3;
 
     // The most words a line can have to be drawn word by word: each row of the widget has this many word slots.
-    public const int MaxWordsByWord = 14;
+    public const int MaxWordsByWord = 16;
+
+    // Ad-libs under a line are short, and a line with both at full length would pass Macro Deck's 64 KB update limit.
+    public const int MaxAdLibWordsByWord = 8;
 
     [GeneratedRegex(@"\[(\d+):(\d+(?:\.\d+)?)\]")]
     private static partial Regex Stamp();
@@ -160,6 +163,27 @@ public static partial class Lyrics
         return result;
     }
 
+    /// <summary>
+    /// Rows for a line's main words in a layout of <paramref name="rows"/> rows: one while the line is no wider than a
+    /// row of its ad-libs (at <paramref name="size"/> of the main text), since the ad-libs are then what needs the room,
+    /// so a short "I do" never becomes "I" over "do".
+    /// </summary>
+    public static int MainRows(LyricText text, int rows, double size) =>
+        rows > 1 && text.AdLib.Length > 0 && text.Main.Length <= text.AdLib.Length * size / Math.Min(2, text.AdLibWords?.Count ?? 2) ? 1 : rows;
+
+    /// <summary>
+    /// Rows for a line's ad-libs drawn word by word: one while they are no wider than a row of the main line, the same
+    /// way round; two at most, as the subtitle wraps to two lines at most.
+    /// </summary>
+    public static int AdLibRows(LyricText text, int rows, double size) =>
+        rows <= 1 || text.AdLib.Length * size <= (double)text.Main.Length / MainRows(text, rows, size) ? 1 : Math.Min(2, text.AdLibWords?.Count ?? 1);
+
+    /// <summary>Whether <paramref name="colour"/> is #rrggbb or #rrggbbaa.</summary>
+    public static bool IsColour(string colour) => HexColour().IsMatch(colour);
+
+    [GeneratedRegex("^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")]
+    private static partial Regex HexColour();
+
     /// <summary>How much bigger a word is drawn at this point in the song: it grows as it is sung, then settles back.</summary>
     public static double WordGrowth(LyricWord word, double clock)
     {
@@ -246,7 +270,7 @@ public static partial class Lyrics
     /// </summary>
     public static (string Primary, string Secondary)? ReadableText(string background)
     {
-        if (!System.Text.RegularExpressions.Regex.IsMatch(background, "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+        if (!IsColour(background)
             || (background.Length == 9 && Convert.ToInt32(background[7..9], 16) < 153))
         {
             return null;
@@ -340,7 +364,7 @@ public static partial class Lyrics
             .OrderByDescending(c => c.Count)
             .ThenByDescending(c => c.Any(o => string.Equals(o.Upload.Title, title, StringComparison.OrdinalIgnoreCase)))
             .ThenBy(c => c.Min(o => EndGap(o.Times)))
-            .ThenByDescending(c => c.Count == 0 ? 0 : c.Max(o => o.Times.Length))
+            .ThenByDescending(c => c.Max(o => o.Times.Length))
             .FirstOrDefault() ?? [];
         return cluster
             .Select(c => c.Upload)

@@ -50,7 +50,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private readonly ILogger _logger;
     private readonly LyricsSources _lyrics;
     private readonly LyricsVariables _variables;
-    private readonly WindowsPlayback _windows = new();
+    private readonly WindowsPlayback _windows;
     private readonly SpotifyAccount _account;
     private readonly SpotifyPlayback _spotify;
     private readonly Dictionary<string, LyricsEngine> _engines = [];
@@ -64,6 +64,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     {
         _logger = logger;
         _lyrics = new LyricsSources(logger);
+        _windows = new WindowsPlayback(logger);
         _variables = new LyricsVariables(logger);
         _account = new SpotifyAccount(logger);
         _spotify = new SpotifyPlayback(_account, logger);
@@ -457,7 +458,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var background = appearance.BackgroundColor;
         var colours = background is { Length: > 0 } ? Lyrics.ReadableText(background) : null;
         // The user's own text colour is used as given; without a known background, the lines around get it at 70%.
-        var picked = ReadString(data, TextColorKey) is { } c && System.Text.RegularExpressions.Regex.IsMatch(c, "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$") ? c : null;
+        var picked = ReadString(data, TextColorKey) is { } c && Lyrics.IsColour(c) ? c : null;
         var look = new Look(
             picked ?? colours?.Primary,
             colours?.Secondary ?? (picked is null ? null : picked[..7] + "b3"),
@@ -628,7 +629,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         bool Alone() => text(frame()) is { Main.Length: 0, AdLib.Length: > 0 };
 
         // The same for the ad-libs, each on its own: a source can time one and not the other.
-        bool AdLibByWord() => look.ByWord && slot == 0 && text(frame()) is { AdLib.Length: > 0, AdLibWords.Count: > 0 and <= Lyrics.MaxWordsByWord };
+        // A line that is only an ad-lib has no main words beside it, so it may use the main line's limit.
+        bool AdLibByWord() => look.ByWord && slot == 0 && text(frame()) is { AdLib.Length: > 0, AdLibWords.Count: > 0 } t
+            && t.AdLibWords.Count <= (t.Main.Length == 0 ? Lyrics.MaxWordsByWord : Lyrics.MaxAdLibWordsByWord);
 
         UiStack Text(string size, double fontSize, int maxLines, int rows) => new()
         {
@@ -650,8 +653,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 .. Enumerable.Range(0, rows).Select(row => new UiWhen
                 {
                     Key = $"hw{row}",
-                    Condition = ByWord,
-                    Content = () => WordRow($"r{row}", t => t.Words, row, rows, fontSize),
+                    Condition = () => ByWord() && row < Lyrics.MainRows(text(frame()), rows, AdLibSize),
+                    Content = () => WordRow($"r{row}", t => t.Words, row, () => Lyrics.MainRows(text(frame()), rows, AdLibSize), fontSize),
                 }),
                 new UiWhen
                 {
@@ -659,12 +662,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     Condition = () => text(frame()).AdLib.Length > 0 && !Alone() && !AdLibByWord(),
                     Content = () => Run("ad", t => t.AdLib, fontSize * AdLibSize, 2, UiComponentTextRoles.Secondary, look.Secondary),
                 },
-                // Ad-libs are short: two rows at most, as the subtitle wraps to two lines at most.
+                // Ad-libs are short: two rows at most, and only when one row would be wider than the line above.
                 .. Enumerable.Range(0, Math.Min(rows, 2)).Select(row => new UiWhen
                 {
                     Key = $"aw{row}",
-                    Condition = () => !Alone() && AdLibByWord(),
-                    Content = () => WordRow($"a{row}", t => t.AdLibWords, row, Math.Min(rows, 2), fontSize * AdLibSize),
+                    Condition = () => !Alone() && AdLibByWord() && row < Lyrics.AdLibRows(text(frame()), rows, AdLibSize),
+                    Content = () => WordRow($"a{row}", t => t.AdLibWords, row, () => Lyrics.AdLibRows(text(frame()), rows, AdLibSize), fontSize * AdLibSize),
                 }),
                 // A line that is only an ad-lib, as "(Von, Von)" between verses, is drawn as the line itself: a subtitle
                 // under nothing read as a gap in the lyrics. Separate whens, because a when keeps the content it made.
@@ -678,7 +681,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = $"lw{row}",
                     Condition = () => Alone() && AdLibByWord(),
-                    Content = () => WordRow($"l{row}", t => t.AdLibWords, row, rows, fontSize),
+                    Content = () => WordRow($"l{row}", t => t.AdLibWords, row, () => rows, fontSize),
                 }),
             ],
         };
@@ -687,7 +690,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         // size on its own. Rows are filled from Lyrics.Rows; unused slots are left out.
         // Words are plain text in the row, which every client lays out alike; a zoom transform around each word drew
         // them all on one spot on the PC client and one under the other on the iPad.
-        UiStack WordRow(string key, Func<LyricText, IReadOnlyList<LyricWord>?> timed, int row, int rows, double fontSize)
+        UiStack WordRow(string key, Func<LyricText, IReadOnlyList<LyricWord>?> timed, int row, Func<int> rows, double fontSize)
         {
             // The same list for the same line: splitting again on every read would be wasted work each frame.
             IReadOnlyList<LyricWord>? splitFor = null;
@@ -698,7 +701,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 if (!ReferenceEquals(words, splitFor))
                 {
                     splitFor = words;
-                    var split = words is { Count: > 0 } ? Lyrics.Rows(words, rows) : [];
+                    var split = words is { Count: > 0 } ? Lyrics.Rows(words, rows()) : [];
                     items = row < split.Count ? split[row] : [];
                 }
 

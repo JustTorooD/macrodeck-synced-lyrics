@@ -1,0 +1,73 @@
+# Agent guidance
+
+Rules for changing this Macro Deck 3 plugin. Keep this file current: when a rule here stops matching the
+code, fix it in the same change. [README.md](README.md) is for people; [DESIGN.md](DESIGN.md) holds the
+reasons behind the design choices. Read both before changing behaviour.
+
+## Orientation
+
+```
+SpotifyLyrics/
+  Program.cs              builder chain, nothing else
+  manifest.json           identity, version, entrypoint, compatibility
+  macrodeck-build.json    the win-x64 publish target
+  LyricsIntegration.cs    the widget: settings, layouts, updates sent to Macro Deck
+  LyricsEngine.cs         one per widget: follows the song, fetches, retries
+  LyricsSources.cs        the lyrics sources and how their answers are compared
+  Lyrics.cs               parsing, word timing, ad-libs, the word-by-word limits
+  LyricsCache.cs          saved lyrics in the plugin's data directory
+  LyricsVariables.cs      the synced_lyrics_* variables
+  Playback.cs, Spotify.cs the song sources: Windows media controls, Spotify Web API
+SpotifyLyrics.Tests/
+  Checks.cs               one NUnit test that runs every check, including the update size limit
+```
+
+Upstream SDK docs:
+[Macro Deck 3 plugin development](https://github.com/Macro-Deck-App/Macro-Deck-3/tree/main/docs/plugin-development).
+Look there for SDK behaviour rather than guessing.
+
+## Store gate
+
+Fetch these again before calling a change done; the policy changes over time:
+
+- Creator Guidelines: <https://api.macro-deck.app/api/v1/public/creator-guidelines>
+- Blocked packages: <https://api.macro-deck.app/api/v1/public/dependency-policy/blocked-packages>
+- Minimum SDK and allowed Macro Deck packages: <https://api.macro-deck.app/api/v1/public/dependency-policy/sdk>
+
+The Macro Deck packages, `compatibility.macroDeck` in the manifest, and `cli-version` in
+`.github/workflows/release.yml` stay on the same SDK version. Never add a third-party package without the
+owner's approval; after any dependency change, regenerate [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) as the
+README says.
+
+## Rules for this plugin
+
+- A widget update must stay under Macro Deck's 64 KB limit, and all four layouts travel in each update.
+  Raising `Lyrics.MaxWordsByWord` or `Lyrics.MaxAdLibWordsByWord` means rerunning the size check in
+  `Checks.cs` with the new worst case.
+- The sources are third-party services. Every fetch forwards the cancellation token and fails soft; a
+  failure shows "Lyrics unavailable" and retries later rather than looping.
+- Saved lyrics and the Spotify refresh token live only in the plugin's data directory. Never log a token.
+- Variable ids (`synced_lyrics_*`) and setting keys are persisted in user data: never rename them.
+- Log through Serilog. Log and exception messages stay English.
+- Comments in English, only for constraints the code cannot show. No emoji, banners or em dashes.
+
+## Verifying a change
+
+```powershell
+dotnet build macrodeck-synced-lyrics.slnx -c Release -warnaserror
+dotnet test macrodeck-synced-lyrics.slnx
+macrodeck-plugin test --project SpotifyLyrics --required-only
+cd SpotifyLyrics; macrodeck-plugin build --output dist
+macrodeck-plugin validate --level publication --artifact dist/<id>-<version>.macroDeckPlugin
+```
+
+If conformance fails with a missing `MacroDeck.*` assembly after an SDK change, delete
+`SpotifyLyrics/bin/publish` and rebuild: it holds the old SDK's DLLs.
+
+## Workflow
+
+- Work on a branch (`fix/`, `feature/`, `chore/`, `docs/`, `ci/`), never on `main`.
+- One-line commit messages of at most 50 characters, no body, no AI attribution or co-author trailers.
+- Do not push, tag, release or open a pull request unless the owner asks.
+- Publishing a GitHub release whose tag matches `manifest.json`'s version runs the release workflow, which
+  builds and submits the Store package.

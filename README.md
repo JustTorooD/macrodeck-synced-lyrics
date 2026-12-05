@@ -11,8 +11,9 @@ A [Macro Deck 3](https://macro-deck.app) widget that shows the synced lyrics of 
 the previous, current and next line, sliding up as the song goes on.
 
 - **Word by word:** when the lyrics source times each word, the current line lights up and each word grows a
-  little as it is sung, ad-libs included. Lines of up to 14 words are drawn this way; longer ones, and lines from
-  sources without word timing, show whole. **Word by word** in the widget's settings turns it off.
+  little as it is sung, ad-libs included. Lines of up to 16 words, with up to 8 ad-lib words, are drawn this way;
+  longer ones, and lines from sources without word timing, show whole. **Word by word** in the widget's settings
+  turns it off.
 - **Ad-libs** (words in parentheses) appear as a smaller subtitle under their line. A line that is only an ad-lib
   is shown as a line of its own. KuGou writes ad-libs as separate lines without parentheses; when another source
   marks them, they go back under their line.
@@ -77,7 +78,7 @@ From the [Macro Deck Store](https://macro-deck.app/store/com.justtorood.synced-l
 
 Then add the **Synced Lyrics for Spotify** widget and make it at least **2 columns wide**.
 
-Requires Macro Deck 3.0.5 or later and the .NET 10 runtime (Windows).
+Requires Macro Deck 3.1.0 or later and the .NET 10 runtime (Windows).
 
 ## Privacy
 
@@ -89,10 +90,10 @@ storage on your PC.
 ## Build
 
 With the [.NET 10 SDK](https://dotnet.microsoft.com/download) and the Macro Deck plugin CLI
-(`dotnet tool install --global MacroDeck.Plugin.Cli --prerelease`):
+(`dotnet tool install --global MacroDeck.Plugin.Cli --version 3.1.0`):
 
 ```powershell
-dotnet run --project SpotifyLyrics.Tests
+dotnet test macrodeck-synced-lyrics.slnx
 ```
 
 ```powershell
@@ -100,6 +101,10 @@ cd SpotifyLyrics; macrodeck-plugin build --output dist
 ```
 
 The package lands in `SpotifyLyrics/dist`. Design choices and their reasons are in [DESIGN.md](DESIGN.md).
+
+After a dependency change, regenerate the NuGet part of [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES) from the
+publish output with the Macro Deck skill's `inventory-dependencies.py SpotifyLyrics/bin/publish/win-x64 --notices`,
+and keep the Windows SDK projection section at its end.
 
 ## License
 

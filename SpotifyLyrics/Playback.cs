@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Windows.Media.Control;
 
 namespace SpotifyLyrics;
@@ -24,7 +25,7 @@ public static class SongSources
 }
 
 /// <summary>The Spotify app on this PC, through the media controls Windows shows for it.</summary>
-public sealed class WindowsPlayback : IPlaybackSource
+public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
 {
     // The song's details are a call to another process; the engine reads playback every frame, the details change
     // once a song. shortcut: a new song can show the old one's lines for up to 250 ms; read every frame if that shows.
@@ -34,9 +35,30 @@ public sealed class WindowsPlayback : IPlaybackSource
     private GlobalSystemMediaTransportControlsSessionMediaProperties? _media;
     private DateTimeOffset _mediaAt;
 
-    public string? Problem => null;
+    public string? Problem { get; private set; }
 
     public async Task<Playback?> ReadAsync(CancellationToken token)
+    {
+        try
+        {
+            var playback = await ReadMediaAsync();
+            Problem = null;
+            return playback;
+        }
+        // Windows without its media features (an N edition) cannot be read at all; say so instead of looking idle.
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (Problem is null)
+            {
+                logger.LogWarning(ex, "Could not read the Windows media controls");
+            }
+
+            (_manager, _media, Problem) = (null, null, "Can't read Windows media controls");
+            return null;
+        }
+    }
+
+    private async Task<Playback?> ReadMediaAsync()
     {
         _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
         var session = _manager.GetSessions()
