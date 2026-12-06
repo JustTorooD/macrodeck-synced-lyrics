@@ -215,6 +215,18 @@ public sealed class Checks
         var chinese = pinyin.Fill([new(1, new LyricText("我爱你，baby", "爱你")), new(2, new LyricText("你", "", Reading: "ni")), new(3, new LyricText("oh", ""))]);
         Eq(string.Join("|", chinese.Select(l => l.Text.Reading)), "wǒ ài nǐ, baby (ài nǐ)|ni|");
         Eq(pinyin.Fill([new(1, new LyricText("我", "")), new(2, new LyricText("あい", ""))])[0].Text.Reading, "");
+        // The server reads Japanese lines in romaji from the dictionary: kanji by word, the particle は as "wa", endings
+        // kept on their word, English left as written; a line with its own reading keeps it, a song without kana is not Japanese.
+        Eq(string.Join("|", new[] { "ラーメン", "がっこう", "ちょっと", "キャッチ", "ティー", "ファン", "ウィンター", "しゃしん", "ヴァイオリン" }.Select(LyricsServer.Romaji.Spell)),
+            "raamen|gakkou|chotto|kyatchi|tii|fan|wintaa|shashin|vaiorin");
+        var romaji = new LyricsServer.Romaji(NMeCab.Specialized.MeCabIpaDicTagger.Create());
+        var japanese = romaji.Fill([
+            new(1, new LyricText("君の名は。", "")), new(2, new LyricText("baby 愛してる", "東京")), new(3, new LyricText("食べている", "")),
+            new(4, new LyricText("夢", "", Reading: "yume")), new(5, new LyricText("oh", "")),
+            new(6, new LyricText("夢ならばどれほどよかったでしょう", "")), new(7, new LyricText("あなたのことを", ""))]);
+        Eq(string.Join("|", japanese.Select(l => l.Text.Reading)),
+            "kimi no na wa.|baby aishiteru (toukyou)|tabete iru|yume||yume naraba dorehodo yokatta deshou|anata no koto o");
+        Eq(romaji.Fill([new(1, new LyricText("我爱你", ""))])[0].Text.Reading, "");
         // A line that opens with a quote timed on its own.
         Eq(string.Join("|", Lyrics.Words([(1, 1.1, "\""), (1.1, 1.5, "Goodnight"), (1.5, 1.6, "\" "), (1.6, 2, "you")], "\"Goodnight\" you")!.Select(x => x.Text)), "Goodnight\"|you");
         Eq(Lyrics.Words([(1, 2, "other ")], "long enough"), null);

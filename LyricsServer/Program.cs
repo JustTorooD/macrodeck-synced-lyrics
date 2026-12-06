@@ -25,6 +25,7 @@ var data = Environment.GetEnvironmentVariable("LYRICS_DATA") ?? "/data";
 var store = new LyricsStore(data, new LyricsSources(app.Logger) { LookUpOriginalNames = true }.FetchFromSourcesAsync, app.Logger);
 _ = store.PruneForeverAsync(app.Lifetime.ApplicationStopping);
 var pinyin = Pinyin.Load(Path.Combine(AppContext.BaseDirectory, "pinyin.txt"));
+var romaji = new Romaji(NMeCab.Specialized.MeCabIpaDicTagger.Create());
 var reports = new Reports(Path.Combine(data, "reports.jsonl"));
 
 app.MapGet("/health", () => "ok");
@@ -49,7 +50,8 @@ app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? ar
             response.Headers.CacheControl = "no-store";
         }
 
-        return lines.Count > 0 ? Results.Ok(pinyin.Fill(lines)) : Results.NotFound();
+        // Pinyin reads only songs without kana, romaji only songs with them.
+        return lines.Count > 0 ? Results.Ok(romaji.Fill(pinyin.Fill(lines))) : Results.NotFound();
     }
     catch (HttpRequestException)
     {

@@ -25,4 +25,11 @@
         <PackageReference Include="MacroDeck.Sdk" Version="3.1.0" />
     </ItemGroup>
 
+    <!-- Japanese readings: NMeCab (LGPL-2.1-or-later, used as published) and its IPADIC dictionary, which brings its own
+         licence notice into the output's IpaDic folder. -->
+    <ItemGroup>
+        <PackageReference Include="LibNMeCab" Version="0.10.2" />
+        <PackageReference Include="LibNMeCab.IpaDicBin" Version="0.10.0" />
+    </ItemGroup>
+
 </Project>

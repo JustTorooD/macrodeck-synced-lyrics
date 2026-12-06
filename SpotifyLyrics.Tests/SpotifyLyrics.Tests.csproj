@@ -26,6 +26,9 @@
     <ItemGroup>
         <Compile Include="..\LyricsServer\LyricsStore.cs" Link="Server\LyricsStore.cs" />
         <Compile Include="..\LyricsServer\Pinyin.cs" Link="Server\Pinyin.cs" />
+        <Compile Include="..\LyricsServer\Romaji.cs" Link="Server\Romaji.cs" />
+        <PackageReference Include="LibNMeCab" Version="0.10.2" />
+        <PackageReference Include="LibNMeCab.IpaDicBin" Version="0.10.0" />
     </ItemGroup>
 
 </Project>
