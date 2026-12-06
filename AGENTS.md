@@ -23,9 +23,11 @@ SpotifyLyrics.Tests/
   Checks.cs               one NUnit test that runs every check, including the update size limit; it also compiles
                           LyricsServer/LyricsStore.cs to check what the server saves
 LyricsServer/             lyrics.solotoro.dev: the same comparison for every user, built from the plugin's own
-                          Lyrics.cs, LyricsSources.cs and LyricsCache.cs; overrides.json in its data folder fixes a song,
+                          Lyrics.cs, LyricsSources.cs, LyricsCache.cs and Romanization.cs; overrides.json in its data folder fixes a song,
                           reports.jsonl there lists songs users reported as wrong; Pinyin.cs adds Chinese readings from
                           pinyin.txt (Unicode's Unihan data, its licence notice at the top) to every answer
+                          Indic.cs adds Hindi and Punjabi readings from indic.txt (Google's Dakshina lexicons, CC BY-SA
+                          4.0, its notice at the top; only the words no annotator spelled the way Romanization.cs does)
                           Romaji.cs adds Japanese readings from the romaji service in romaji/ (Python, cutlet with
                           UniDic, pinned in requirements.txt with their licences), a second compose service with no
                           port of its own; without it Japanese gets only the romaji its sources give
@@ -34,7 +36,7 @@ LyricsServer/             lyrics.solotoro.dev: the same comparison for every use
                           /opt/synced-lyrics/admin.env on the VPS sets ADMIN_TOKEN; never commit or print that token
 ```
 
-The plugin asks the server first and falls back to the sources. After a change to those three files, redeploy the
+The plugin asks the server first and falls back to the sources. After a change to those four files, redeploy the
 server too (on the VPS, in `/opt/synced-lyrics/src`: `docker compose -f LyricsServer/compose.yaml up -d --build`), or
 the server and the plugin pick differently. A change to `LyricsCache.Format` also starts the server's saved songs over.
 Only the server sets `LookUpOriginalNames`: MusicBrainz allows one request a second per address, which every plugin

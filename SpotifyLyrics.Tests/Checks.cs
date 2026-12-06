@@ -212,7 +212,7 @@ public sealed class Checks
         Eq(Romanization.Cyrillic("Ѓавол, ќе, ѕвезда, џеб, цвет", Romanization.Tongue.Macedonian), "Gjavol, kje, dzvezda, dzheb, cvet");
         Eq(Romanization.Cyrillic("Жүрөгүм, өң, мен", Romanization.Tongue.Kyrgyz), "Jürögüm, öng, men");
         // Hindi and Punjabi as written online: the carried "a" dropped where it is not said, long vowels short at the end.
-        Eq(string.Join(" ", new[] { "प्यार", "समझना", "दिल", "मेरा", "तेरी", "तू", "ज़िंदगी", "कमल", "मित्र", "में", "हैं", "ज्ञान", "चंपा", "अपना", "न", "दिलबर", "नहीं" }.Select(Romanization.Indic)),
+        Eq(string.Join(" ", new[] { "प्यार", "समझना", "दिल", "मेरा", "तेरी", "तू", "ज़िंदगी", "कमल", "मित्र", "में", "हैं", "ज्ञान", "चंपा", "अपना", "न", "दिलबर", "नहीं" }.Select(w => Romanization.Indic(w))),
             "pyaar samajhna dil mera teri tu zindagi kamal mitra mein hain gyaan champa apna na dilbar nahin");
         Eq(Romanization.Indic("ਦਿਲ ਪੱਕਾ ਬੱਚਾ ਸੋਹਣਾ ਜ਼ਿੰਦਗੀ ਤੇਰੇ ਨਾਲ।"), "dil pakka baccha sohna zindagi tere naal.");
         Eq(Romanization.Indic("ਤੂੰ ਕਿਉਂ ਦੁਨੀਆ ਰਹਿ ਜ਼ਹਿਰ ਪਹਿਲਾਂ ਮੈਨੂੰ लिए हूँ"), "tu kiyun duniya reh zehr pehlan mainu liye hoon");
@@ -252,6 +252,16 @@ public sealed class Checks
         Eq((await romaji.FillAsync([new(1, new LyricText("我爱你", ""))], default))[0].Text.Reading, "");
         var down = new LyricsServer.Romaji((_, _) => throw new HttpRequestException("down"));
         Eq((await down.FillAsync([new(1, new LyricText("あい", ""))], default))[0].Text.Reading, "");
+        // The server spells Hindi and Punjabi words from its word list, the rules for the rest, dotted letters matched
+        // either way they are written; the plugin pairs each spelling with its word, so the line keeps its timing.
+        var indic = new LyricsServer.Indic(new Dictionary<string, string> { ["प्यार"] = "pyar", ["ज़िंदगी".Normalize()] = "zindagi" });
+        var hindi = indic.Fill([new(1, new LyricText("मेरा प्यार, oh", "ज़िंदगी", [new(1, 2, "मेरा"), new(2, 3, "प्यार,"), new(3, 4, "oh")], [new(4, 5, "ज़िंदगी")]))]);
+        Eq(hindi[0].Text.Reading, "mera pyar, oh (zindagi)");
+        var paired = Romanization.Romanized(hindi)[0].Text;
+        Eq(paired.Main + "/" + string.Join("|", paired.Words!.Select(w => w.Text)) + "/" + paired.AdLib + "/" + paired.AdLibWords![0].Text, "mera pyar, oh/mera|pyar,|oh/zindagi/zindagi");
+        var table = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "LyricsServer", "indic.txt");
+        // The word list as shipped: its spellings are the ones most of Dakshina's annotators typed.
+        Eq(LyricsServer.Indic.Load(table).Fill([new(1, new LyricText("दिल नहीं ਤੂੰ", ""))])[0].Text.Reading, "dil nahin tun");
         // A line that opens with a quote timed on its own.
         Eq(string.Join("|", Lyrics.Words([(1, 1.1, "\""), (1.1, 1.5, "Goodnight"), (1.5, 1.6, "\" "), (1.6, 2, "you")], "\"Goodnight\" you")!.Select(x => x.Text)), "\"Goodnight\"|you");
         // An opening quote timed on its own opens the next word, with or without the space before it in its piece, and

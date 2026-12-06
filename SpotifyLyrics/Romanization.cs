@@ -15,7 +15,7 @@ public static class Romanization
         var tongue = Guess(string.Concat(lines.Select(l => l.Text.Main + l.Text.AdLib)));
         string Latin(string text) => Indic(Cyrillic(Hangul(text), tongue));
         return [.. lines.Select(l => l.Text.Reading.Length > 0
-            ? l with { Text = Lyrics.Split(l.Text.Reading) }
+            ? WithReading(l)
             : (l.Text.Main + l.Text.AdLib).Any(c => IsHangul(c) || IsCyrillic(c) || IsIndic(c))
                 ? l with
                 {
@@ -28,6 +28,39 @@ public static class Romanization
                     },
                 }
                 : l)];
+    }
+
+    // A reading replaces the line, and the line shows whole: romaji and pinyin do not split where the words do. The
+    // server spells Hindi and Punjabi word for word, so there the words pair up by place and keep their timing.
+    private static LyricLine WithReading(LyricLine line)
+    {
+        var text = Lyrics.Split(line.Text.Reading);
+        if (!(line.Text.Main + line.Text.AdLib).Any(IsIndic))
+        {
+            return line with { Text = text };
+        }
+
+        return line with
+        {
+            Text = text with
+            {
+                Words = Paired(line.Text.Main, text.Main, line.Text.Words),
+                AdLibWords = Paired(line.Text.AdLib, text.AdLib, line.Text.AdLibWords),
+            },
+        };
+    }
+
+    private static List<LyricWord>? Paired(string original, string reading, IReadOnlyList<LyricWord>? words)
+    {
+        var from = original.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var to = reading.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var spelled = new Dictionary<string, string>();
+        for (var i = 0; i < from.Length && from.Length == to.Length; i++)
+        {
+            spelled.TryAdd(from[i], to[i]);
+        }
+
+        return words?.Select(w => w with { Text = spelled.GetValueOrDefault(w.Text) ?? Indic(w.Text) }).ToList();
     }
 
     /// <summary>The languages written in Cyrillic that are told apart, each spelled its own way.</summary>
@@ -140,7 +173,7 @@ public static class Romanization
         return result.ToString();
     }
 
-    private static bool IsIndic(char c) => c is (>= 'ऀ' and <= 'ॿ') or (>= '਀' and <= '੿');
+    public static bool IsIndic(char c) => c is (>= 'ऀ' and <= 'ॿ') or (>= '਀' and <= '੿');
 
     // Devanagari from क (U+0915) to ह (U+0939), then the letters with a dot below, from U+0958.
     private static readonly string[] Consonants =
@@ -170,13 +203,15 @@ public static class Romanization
     /// Hindi (Devanagari) and Punjabi (Gurmukhi) the way songs are written in Latin letters online: "प्यार" is
     /// "pyaar", "समझना" "samajhna", "ਦਿਲ" "dil". The "a" every consonant carries is dropped where Hindi drops it.
     /// Other text is kept.
-    /// shortcut: the dropped "a" follows the usual rule (the end of a word, and between a vowel and a consonant with
-    /// its own vowel), which misses words borrowed from Sanskrit ("कमलनयन"); that needs a word list.
+    /// The dropped "a" follows the usual rule (the end of a word, and between a vowel and a consonant with its own
+    /// vowel), which misses some words borrowed from Sanskrit; <paramref name="known"/> spells the words it knows, as
+    /// the server does from its word list.
     /// </summary>
-    public static string Indic(string text)
+    public static string Indic(string text, Func<string, string?>? known = null)
     {
         var result = new StringBuilder();
         var word = new StringBuilder();
+        var original = new StringBuilder();
         var punjabi = false;
         foreach (var c in text + " ")
         {
@@ -192,12 +227,14 @@ public static class Romanization
             if (d is (>= 'ँ' and <= 'ॏ') or (>= '\u0958' and <= '\u095F') or 'ੱ' || (word.Length > 0 && d is '\u200C' or '\u200D'))
             {
                 word.Append(d);
+                original.Append(c);
                 punjabi |= c is >= '਀' and <= '੿';
                 continue;
             }
 
-            result.Append(Word(word.ToString(), punjabi));
+            result.Append((original.Length > 0 ? known?.Invoke(original.ToString()) : null) ?? Word(word.ToString(), punjabi));
             word.Clear();
+            original.Clear();
             punjabi = false;
             result.Append(d switch
             {

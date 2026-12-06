@@ -29,7 +29,10 @@ the previous, current and next line, sliding up as the song goes on.
   the letters only each uses) in Latin letters. Romaji a lyrics source gives (LRCLIB uploads with them in parentheses) is used as it is; otherwise
   the plugin's server reads the Japanese with a dictionary, which gives each word its usual reading, not always the one
   sung. Romaji and pinyin come from the server, so they are missing while it is down; a romanized Japanese or Chinese
-  line shows whole, not word by word, and a Chinese character with two readings gets its more common one.
+  line shows whole, not word by word, and a Chinese character with two readings gets its more common one. Hindi and
+  Punjabi words that people spell otherwise than the rules come from a word list on the server (from Google's
+  [Dakshina](https://github.com/google-research-datasets/dakshina) dataset, CC BY-SA 4.0); while it is down the rules
+  spell every word.
 - **Report wrong lyrics:** a button action that tells the plugin's server the song playing now has wrong lyrics, so
   they can be fixed for everyone. Your saved copy of that song is forgotten, so the fix shows the next time it plays.
 - **Press actions:** like a button, the lyrics tile runs your own actions on a short, long or double press, set in its
@@ -118,7 +121,8 @@ docker compose -f LyricsServer/compose.yaml up -d --build
 It keeps its saved songs, fixes and reports in the folder mounted at `/data`. Each user may ask for 30 songs a minute
 and send 10 reports an hour. When the environment sets `ADMIN_TOKEN` to a random value of at least 32 characters, the
 owner's page at `/admin` lists reported songs and fixes a song for everyone with LRC or TTML lyrics; without it there
-is no admin page.
+is no admin page. Its data files keep their own licences, named at the top of each: `pinyin.txt` the Unicode License
+v3, `indic.txt` CC BY-SA 4.0.
 
 ## Build
 

@@ -26,6 +26,7 @@
     <ItemGroup>
         <Compile Include="..\LyricsServer\LyricsStore.cs" Link="Server\LyricsStore.cs" />
         <Compile Include="..\LyricsServer\Pinyin.cs" Link="Server\Pinyin.cs" />
-        <Compile Include="..\LyricsServer\Romaji.cs" Link="Server\Romaji.cs" />    </ItemGroup>
+        <Compile Include="..\LyricsServer\Romaji.cs" Link="Server\Romaji.cs" />
+        <Compile Include="..\LyricsServer\Indic.cs" Link="Server\Indic.cs" />    </ItemGroup>
 
 </Project>
