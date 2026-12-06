@@ -34,7 +34,15 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
     // once a song. shortcut: a new song can show the old one's lines for up to 250 ms; read every frame if that shows.
     private static readonly TimeSpan MediaMaxAge = TimeSpan.FromMilliseconds(250);
 
+    // Windows' media controls can take seconds to answer (a song change, a busy Spotify), and every frame waits on
+    // this read: a slow answer keeps the last song's details so the lines keep moving.
+    private static readonly TimeSpan CallLimit = TimeSpan.FromSeconds(1);
+
+    // Slow answers in a row before asking Windows for the media controls afresh.
+    private const int SlowBeforeReconnect = 3;
+
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
+    private int _slow;
     private GlobalSystemMediaTransportControlsSessionMediaProperties? _media;
     private DateTimeOffset _mediaAt;
 
@@ -51,6 +59,12 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
             Problem = null;
             return playback;
         }
+        // Nothing to go on yet: shown as not playing until Windows answers, not as a problem.
+        catch (TimeoutException)
+        {
+            Slow();
+            return null;
+        }
         // Windows without its media features (an N edition) cannot be read at all; say so instead of looking idle.
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -66,7 +80,7 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
 
     private async Task<Playback?> ReadMediaAsync()
     {
-        _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+        _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask().WaitAsync(CallLimit);
         var session = _manager.GetSessions()
             .FirstOrDefault(s => s.SourceAppUserModelId.Contains("Spotify", StringComparison.OrdinalIgnoreCase));
         if (session is null)
@@ -76,7 +90,16 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
 
         if (_media is null || DateTimeOffset.Now - _mediaAt > MediaMaxAge)
         {
-            (_media, _mediaAt) = (await session.TryGetMediaPropertiesAsync(), DateTimeOffset.Now);
+            try
+            {
+                (_media, _mediaAt) = (await session.TryGetMediaPropertiesAsync().AsTask().WaitAsync(CallLimit), DateTimeOffset.Now);
+                _slow = 0;
+            }
+            catch (TimeoutException) when (_media is not null)
+            {
+                _mediaAt = DateTimeOffset.Now;
+                Slow();
+            }
         }
 
         var media = _media;
@@ -90,5 +113,20 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
         }
 
         return new Playback(new Track(media.Title, media.Artist, media.AlbumTitle, timeline.EndTime), position, playing);
+    }
+
+    private void Slow()
+    {
+        _slow++;
+        if (_slow == 1)
+        {
+            logger.LogWarning("The Windows media controls took over {Seconds} s to answer", CallLimit.TotalSeconds);
+        }
+
+        if (_slow >= SlowBeforeReconnect)
+        {
+            logger.LogWarning("The Windows media controls did not answer {Count} times in a row; connecting again", _slow);
+            (_manager, _media, _slow) = (null, null, 0);
+        }
     }
 }
