@@ -25,8 +25,9 @@ LyricsServer/             lyrics.solotoro.dev: the same comparison for every use
                           Lyrics.cs, LyricsSources.cs and LyricsCache.cs; overrides.json in its data folder fixes a song,
                           reports.jsonl there lists songs users reported as wrong; Pinyin.cs adds Chinese readings from
                           pinyin.txt (Unicode's Unihan data, its licence notice at the top) to every answer
-                          Romaji.cs adds Japanese readings with NMeCab and its IPADIC dictionary (both NuGet packages,
-                          also in the test project; the dictionary's licence notice lands in the output's IpaDic folder)
+                          Romaji.cs adds Japanese readings from the romaji service in romaji/ (Python, cutlet with
+                          UniDic, pinned in requirements.txt with their licences), a second compose service with no
+                          port of its own; without it Japanese gets only the romaji its sources give
                           Admin.cs and admin.html: the owner's page at /admin for reports and fixes (LRC or TTML, for
                           songs added by Spotify link, read from open.spotify.com's public page), only when
                           /opt/synced-lyrics/admin.env on the VPS sets ADMIN_TOKEN; never commit or print that token

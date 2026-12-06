@@ -14,4 +14,16 @@ services:
         required: false
     volumes:
       - /opt/synced-lyrics/data:/data
+    environment:
+      - ROMAJI_URL=http://romaji:8080/
+    depends_on:
+      - romaji
     mem_limit: 256m
+
+  # Japanese in romaji (LyricsServer/romaji); no port of its own, only the lyrics server reaches it.
+  romaji:
+    build: romaji
+    container_name: synced-lyrics-romaji
+    restart: unless-stopped
+    # The UniDic dictionary is read from disk as needed; room for it to stay in memory.
+    mem_limit: 512m
