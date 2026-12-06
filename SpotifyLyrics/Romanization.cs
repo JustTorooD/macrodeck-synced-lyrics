@@ -50,17 +50,31 @@ public static class Romanization
         };
     }
 
+    // Each Hindi or Punjabi word's spelling, read off the reading, where the rest of its token (punctuation, quotes)
+    // is kept as it is; a timed word spells by them even when its text is not a whole token ("भगवान" of "भगवान,").
     private static List<LyricWord>? Paired(string original, string reading, IReadOnlyList<LyricWord>? words)
     {
-        var from = original.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        static bool Letter(char c) => IsIndic(c) && c is not ('।' or '॥' or (>= '०' and <= '९'));
+        var from = original.Normalize().Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var to = reading.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var spelled = new Dictionary<string, string>();
         for (var i = 0; i < from.Length && from.Length == to.Length; i++)
         {
-            spelled.TryAdd(from[i], to[i]);
+            var start = from[i].ToList().FindIndex(Letter);
+            var end = from[i].ToList().FindLastIndex(Letter) + 1;
+            if (start < 0 || !from[i][start..end].All(Letter))
+            {
+                continue;
+            }
+
+            var (before, after) = (from[i][..start], from[i][end..]);
+            if (to[i].Length >= before.Length + after.Length && to[i].StartsWith(before, StringComparison.Ordinal) && to[i].EndsWith(after, StringComparison.Ordinal))
+            {
+                spelled.TryAdd(from[i][start..end], to[i][before.Length..^after.Length]);
+            }
         }
 
-        return words?.Select(w => w with { Text = spelled.GetValueOrDefault(w.Text) ?? Indic(w.Text) }).ToList();
+        return words?.Select(w => w with { Text = Indic(w.Text, k => spelled.GetValueOrDefault(k)) }).ToList();
     }
 
     /// <summary>The languages written in Cyrillic that are told apart, each spelled its own way.</summary>
@@ -182,8 +196,6 @@ public static class Romanization
         "p", "ph", "b", "bh", "m", "y", "r", "r", "l", "l", "l", "v", "sh", "sh", "s", "h",
     ];
 
-    private static readonly string[] Dotted = ["q", "kh", "gh", "z", "r", "rh", "f", "y"];
-
     // From अ (U+0904) to औ (U+0914), and the vowel signs from ा (U+093E) to ौ (U+094C).
     private static readonly string[] VowelLetters = ["a", "a", "aa", "i", "ee", "u", "oo", "ri", "li", "e", "e", "e", "ai", "o", "o", "o", "au"];
     private static readonly string[] VowelSigns = ["aa", "i", "ee", "u", "oo", "ri", "ri", "e", "e", "e", "ai", "o", "o", "o", "au"];
@@ -213,18 +225,18 @@ public static class Romanization
         var word = new StringBuilder();
         var original = new StringBuilder();
         var punjabi = false;
-        foreach (var c in text + " ")
+        // One form for the letters with a dot below: the letter and the dot, as Unicode normalizes them.
+        foreach (var c in text.Normalize() + " ")
         {
             // Gurmukhi's letters sit where Devanagari's do, 0x100 further on; its own signs are read as Devanagari's.
             var d = c switch
             {
                 'ੰ' => 'ं',
-                'ੱ' => c,
                 'ੲ' or 'ੳ' => 'अ',
                 >= '਀' and <= '੯' => (char)(c - 0x100),
                 _ => c,
             };
-            if (d is (>= 'ँ' and <= 'ॏ') or (>= '\u0958' and <= '\u095F') or 'ੱ' || (word.Length > 0 && d is '\u200C' or '\u200D'))
+            if (d is (>= 'ँ' and <= 'ॏ') or 'ੱ' || (word.Length > 0 && d is '\u200C' or '\u200D'))
             {
                 word.Append(d);
                 original.Append(c);
@@ -257,8 +269,8 @@ public static class Romanization
             var last = syllables.Count > 0 ? syllables[^1] : null;
             switch (c)
             {
-                case >= 'क' and <= 'ह' or >= '\u0958' and <= '\u095F':
-                    var consonant = c >= '\u0958' ? Dotted[c - '\u0958'] : Consonants[c - 'क'];
+                case >= 'क' and <= 'ह':
+                    var consonant = Consonants[c - 'क'];
                     // ज्ञ is said "gy": "ज्ञान" "gyaan".
                     if (c == 'ञ' && last is { Consonant: "j", Inherent: false, Vowel: "" })
                     {
@@ -272,7 +284,7 @@ public static class Romanization
                     break;
                 case '\u093C' when last is { Letter: false }:
                     // A dot below makes a sound from Persian or Arabic: "ज़िंदगी" "zindagi".
-                    last.Consonant = last.Consonant switch { "k" => "q", "kh" => "kh", "g" => "gh", "j" => "z", "d" => "r", "dh" => "rh", "ph" => "f", var other => other };
+                    last.Consonant = last.Consonant switch { "k" => "q", "kh" => "kh", "g" => "gh", "j" => "z", "d" => "r", "dh" => "rh", "ph" => "f", "s" => "sh", var other => other };
                     break;
                 case >= 'ा' and <= 'ौ' when last is not null:
                     last.Vowel = VowelSigns[c - 'ा'];

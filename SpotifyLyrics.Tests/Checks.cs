@@ -259,6 +259,11 @@ public sealed class Checks
         Eq(hindi[0].Text.Reading, "mera pyar, oh (zindagi)");
         var paired = Romanization.Romanized(hindi)[0].Text;
         Eq(paired.Main + "/" + string.Join("|", paired.Words!.Select(w => w.Text)) + "/" + paired.AdLib + "/" + paired.AdLibWords![0].Text, "mera pyar, oh/mera|pyar,|oh/zindagi/zindagi");
+        // A timed word without its token's comma still gets the word list's spelling; a dotted letter written as one
+        // character or two reads the same.
+        var bhagwan = new LyricsServer.Indic(new Dictionary<string, string> { ["भगवान"] = "bhagwan" }).Fill([new(1, new LyricText("मेरा भगवान,", "", [new(1, 2, "मेरा"), new(2, 3, "भगवान")]))]);
+        Eq(string.Join("|", Romanization.Romanized(bhagwan)[0].Text.Words!.Select(w => w.Text)), "mera|bhagwan");
+        Eq(Romanization.Indic("ਸ਼ਾਮ ਸ਼ਾਮ ज़रा"), "shaam shaam zara");
         var table = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "LyricsServer", "indic.txt");
         // The word list as shipped: its spellings are the ones most of Dakshina's annotators typed.
         Eq(LyricsServer.Indic.Load(table).Fill([new(1, new LyricText("दिल नहीं ਤੂੰ", ""))])[0].Text.Reading, "dil nahin tun");
@@ -428,6 +433,7 @@ public sealed class Checks
             double Wide(string t) => (double)width.Invoke(null, [t])!;
             Eq(Wide("attention") < Wide("mmmmmmmmm") * 0.6, true);
             Eq(Wide("あい"), 2.0);
+            Eq(Wide("사랑"), 2.0);
         }
 
         // The lyrics server saves a song once, never one without a length (it matches every version, so one user could

@@ -40,7 +40,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // drawn, the spare shrank too much, the row narrowed and the deck picked a bigger layout for one frame.
     private static double Width(string text) => text.Sum(c => c switch
     {
-        _ when Lyrics.IsCjk(c) => 1.0,
+        _ when Lyrics.IsCjk(c) || c is >= '가' and <= '힣' => 1.0,
         'i' or 'j' or 'l' or '\'' or '.' or ',' or ':' or ';' or '!' or '|' => 0.24,
         'f' or 't' or 'r' or 'I' or ' ' or '"' or '(' or ')' or '-' => 0.31,
         'm' or 'M' or 'W' => 0.86,
