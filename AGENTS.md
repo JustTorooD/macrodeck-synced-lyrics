@@ -15,6 +15,7 @@ SpotifyLyrics/
   LyricsEngine.cs         one per widget: follows the song, fetches, retries
   LyricsSources.cs        the lyrics sources and how their answers are compared
   Lyrics.cs               parsing, word timing, ad-libs, the word-by-word limits
+  Romanization.cs         the Romanization setting: readings, and Korean, Cyrillic, Hindi, Punjabi by rule
   LyricsCache.cs          saved lyrics in the plugin's data directory
   LyricsVariables.cs      the synced_lyrics_* variables
   Playback.cs, Spotify.cs the song sources: Windows media controls, Spotify Web API

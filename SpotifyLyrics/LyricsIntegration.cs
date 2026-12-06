@@ -396,7 +396,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {
                         Key = RomanizeKey,
                         Label = "Romanization",
-                        Description = "Show Japanese lines in romaji when the lyrics source has them, and Korean in Latin letters.",
+                        Description = "Show lyrics in Latin letters: Japanese in romaji, Chinese in pinyin, and Korean, Cyrillic, Hindi and Punjabi spelled out.",
                         Binding = Bind.To(romanize),
                     },
                     new UiBooleanInput

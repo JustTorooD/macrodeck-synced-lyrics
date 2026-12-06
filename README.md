@@ -24,8 +24,9 @@ the previous, current and next line, sliding up as the song goes on.
 - **Font, font size and text align** (left, centre or right) come from the same panel.
 - **Lyrics delay** moves the lyrics up to 5 seconds later or earlier, for a player or speaker that lags.
 - **Reduce motion** in the same panel turns off the sliding, zooming, turning and word growth.
-- **Romanization** shows Japanese lines in romaji and Chinese in pinyin, in place of the original, and spells out Korean
-  in Latin letters. Romaji a lyrics source gives (LRCLIB uploads with them in parentheses) is used as it is; otherwise
+- **Romanization** shows Japanese lines in romaji and Chinese in pinyin, in place of the original, and spells out Korean,
+  Hindi, Punjabi and Cyrillic (Russian, Ukrainian, Belarusian, Bulgarian, Serbian, Macedonian, Kyrgyz, told apart by
+  the letters only each uses) in Latin letters. Romaji a lyrics source gives (LRCLIB uploads with them in parentheses) is used as it is; otherwise
   the plugin's server reads the Japanese with a dictionary, which gives each word its usual reading, not always the one
   sung. Romaji and pinyin come from the server, so they are missing while it is down; a romanized Japanese or Chinese
   line shows whole, not word by word, and a Chinese character with two readings gets its more common one.
