@@ -13,10 +13,12 @@
         <Compile Include="..\SpotifyLyrics\Lyrics.cs" Link="Shared\Lyrics.cs" />
         <Compile Include="..\SpotifyLyrics\LyricsSources.cs" Link="Shared\LyricsSources.cs" />
         <Compile Include="..\SpotifyLyrics\LyricsCache.cs" Link="Shared\LyricsCache.cs" />
+        <Compile Include="..\SpotifyLyrics\Romanization.cs" Link="Shared\Romanization.cs" />
     </ItemGroup>
 
     <ItemGroup>
         <None Include="pinyin.txt" CopyToOutputDirectory="PreserveNewest" />
+        <None Include="indic.txt" CopyToOutputDirectory="PreserveNewest" />
         <None Include="admin.html" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 
@@ -24,5 +26,4 @@
     <ItemGroup>
         <PackageReference Include="MacroDeck.Sdk" Version="3.1.0" />
     </ItemGroup>
-
 </Project>

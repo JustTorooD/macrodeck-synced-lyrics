@@ -1,0 +1,7 @@
+# cutlet MIT, fugashi MIT and BSD-3-Clause (MeCab), unidic-lite MIT and BSD-3-Clause (UniDic 2.1.2),
+# mojimoji Apache-2.0, jaconv MIT. Pinned: a newer dictionary reads some words differently.
+cutlet==0.5.2
+fugashi==1.5.2
+unidic-lite==1.0.8
+mojimoji==0.0.13
+jaconv==0.5.0

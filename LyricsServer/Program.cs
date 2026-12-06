@@ -25,6 +25,11 @@ var data = Environment.GetEnvironmentVariable("LYRICS_DATA") ?? "/data";
 var store = new LyricsStore(data, new LyricsSources(app.Logger) { LookUpOriginalNames = true }.FetchFromSourcesAsync, app.Logger);
 _ = store.PruneForeverAsync(app.Lifetime.ApplicationStopping);
 var pinyin = Pinyin.Load(Path.Combine(AppContext.BaseDirectory, "pinyin.txt"));
+var indic = Indic.Load(Path.Combine(AppContext.BaseDirectory, "indic.txt"));
+// The romaji service next to this server in compose; without one, Japanese gets only the romaji its sources give.
+var romaji = Environment.GetEnvironmentVariable("ROMAJI_URL") is { Length: > 0 } romajiUrl
+    ? Romaji.At(new Uri(romajiUrl), app.Logger)
+    : new Romaji(null);
 var reports = new Reports(Path.Combine(data, "reports.jsonl"));
 
 app.MapGet("/health", () => "ok");
@@ -49,7 +54,8 @@ app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? ar
             response.Headers.CacheControl = "no-store";
         }
 
-        return lines.Count > 0 ? Results.Ok(pinyin.Fill(lines)) : Results.NotFound();
+        // Pinyin reads only songs without kana, romaji only songs with them.
+        return lines.Count > 0 ? Results.Ok(await romaji.FillAsync(pinyin.Fill(indic.Fill(lines)), token)) : Results.NotFound();
     }
     catch (HttpRequestException)
     {

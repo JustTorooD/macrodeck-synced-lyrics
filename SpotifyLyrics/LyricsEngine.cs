@@ -207,7 +207,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                     {
                         var fetched = await lyrics.FetchAsync(track, lyricsChoice, token);
                         var withBreaks = Lyrics.WithBreaks(fetched);
-                        _lines = romanize ? Lyrics.Romanized(withBreaks) : withBreaks;
+                        _lines = romanize ? Romanization.Romanized(withBreaks) : withBreaks;
                         if (_lines.Count == 0)
                         {
                             Show(LyricsFrame.Message("No synced lyrics"));

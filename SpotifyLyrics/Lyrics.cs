@@ -95,6 +95,8 @@ public static partial class Lyrics
         var words = new List<LyricWord>();
         var depth = 0;
         var open = false;
+        // An opening quote or bracket timed on its own waits for the word it opens.
+        var lead = "";
         foreach (var (start, end, raw) in pieces)
         {
             var kept = new System.Text.StringBuilder();
@@ -120,24 +122,44 @@ public static partial class Lyrics
             var word = piece.Trim();
             // A censored word ("****") or "&" is a word of its own, not punctuation of the word before.
             var isWord = word.Any(char.IsLetterOrDigit) || word.Contains('*') || word == "&";
+            // Quotes and brackets at the start of the line or after a space open the next word: glued to the word before,
+            // "hello, "hello"" lit up as one word.
+            var opening = !isWord && word.Length > 0 && word.All(c => Openers.Contains(c))
+                && (words.Count == 0 || !open || char.IsWhiteSpace(piece[0]));
+            if (opening)
+            {
+                lead += word;
+                open = false;
+                continue;
+            }
+
             if (word.Length > 0)
             {
-                if (glued || (words.Count > 0 && !isWord))
+                if (lead.Length == 0 && (glued || (words.Count > 0 && !isWord)))
                 {
                     // A syllable or trailing punctuation joins the word before it.
                     words[^1] = new LyricWord(words[^1].Start, Math.Max(words[^1].End, end), words[^1].Text + word);
                 }
                 else if (isWord)
                 {
-                    words.Add(new LyricWord(start, Math.Max(start, end), word));
+                    words.Add(new LyricWord(start, Math.Max(start, end), lead + word));
+                    lead = "";
                 }
             }
 
             open = word.Length > 0 ? !char.IsWhiteSpace(piece[^1]) : open && piece.Length == 0;
         }
 
+        if (lead.Length > 0 && words.Count > 0)
+        {
+            words[^1] = words[^1] with { Text = words[^1].Text + lead };
+        }
+
         return words.Count > 0 && Letters(string.Concat(words.Select(w => w.Text))) == Letters(text) ? words : null;
     }
+
+    // Marks that open what follows them; a comma or "!" after a space (French spacing) still closes the word before.
+    private const string Openers = "\"'“‘«„¿¡([{「『";
 
     /// <summary>A Chinese character, or Japanese kana or kanji: scripts written without spaces between words.</summary>
     public static bool IsCjk(char c) =>
@@ -409,126 +431,6 @@ public static partial class Lyrics
         return readings.Count == 0
             ? lines
             : [.. lines.Select(l => l.Text.Reading.Length == 0 && readings.TryGetValue(Letters(l.Text.Main), out var r) ? l with { Text = l.Text with { Reading = r } } : l)];
-    }
-
-    /// <summary>
-    /// The lines to show in Latin letters: a line's reading in place of its text, and Korean spelled out by rule.
-    /// A line with neither stays as it is.
-    /// </summary>
-    public static IReadOnlyList<LyricLine> Romanized(IReadOnlyList<LyricLine> lines) =>
-        [.. lines.Select(l => l.Text.Reading.Length > 0
-            ? l with { Text = Split(l.Text.Reading) }
-            : (l.Text.Main + l.Text.AdLib).Any(IsHangul)
-                ? l with
-                {
-                    Text = l.Text with
-                    {
-                        Main = Hangul(l.Text.Main),
-                        AdLib = Hangul(l.Text.AdLib),
-                        Words = l.Text.Words?.Select(w => w with { Text = Hangul(w.Text) }).ToList(),
-                        AdLibWords = l.Text.AdLibWords?.Select(w => w with { Text = Hangul(w.Text) }).ToList(),
-                    },
-                }
-                : l)];
-
-    private static bool IsHangul(char c) => c is >= '가' and <= '힣';
-
-    private static readonly string[] Initials = ["g", "kk", "n", "d", "tt", "r", "m", "b", "pp", "s", "ss", "", "j", "jj", "ch", "k", "t", "p", "h"];
-    private static readonly string[] Vowels = ["a", "ae", "ya", "yae", "eo", "e", "yeo", "ye", "o", "wa", "wae", "oe", "yo", "u", "wo", "we", "wi", "yu", "eu", "ui", "i"];
-    // Each final consonant at the end of a word or before another consonant, and carried over to a next syllable that
-    // starts with a vowel.
-    private static readonly string[] Finals = ["", "k", "k", "k", "n", "n", "n", "t", "l", "k", "m", "l", "l", "l", "p", "l", "m", "p", "p", "t", "t", "ng", "t", "t", "k", "t", "p", "t"];
-    // A silent ㅎ is dropped: 좋아 "joa", 괜찮아 "gwaenchana", 싫어 "sireo".
-    private static readonly string[] Carried = ["", "g", "kk", "ks", "n", "nj", "n", "d", "r", "lg", "lm", "lb", "ls", "lt", "lp", "r", "m", "b", "ps", "s", "ss", "ng", "j", "ch", "k", "t", "p", ""];
-
-    /// <summary>
-    /// Korean in the Revised Romanization, as it is said where two syllables of a word meet: "감사합니다" is
-    /// "gamsahamnida", "같이" is "gachi". Other text is kept.
-    /// shortcut: compounds that add a sound the spelling does not show (솜이불 "somnibul") come out as spelled; that needs a word list.
-    /// </summary>
-    public static string Hangul(string text)
-    {
-        var result = new System.Text.StringBuilder();
-        string? changed = null;
-        for (var i = 0; i < text.Length; i++)
-        {
-            if (!IsHangul(text[i]))
-            {
-                result.Append(text[i]);
-                changed = null;
-                continue;
-            }
-
-            var syllable = text[i] - '가';
-            var final = syllable % 28;
-            result.Append(changed ?? Initials[syllable / 588]).Append(Vowels[syllable / 28 % 21]);
-            changed = null;
-            if (i + 1 < text.Length && IsHangul(text[i + 1]))
-            {
-                var next = text[i + 1] - '가';
-                (var coda, changed) = Meet(final, next / 588, next / 28 % 21);
-                result.Append(coda);
-            }
-            else
-            {
-                result.Append(Finals[final]);
-            }
-        }
-
-        return result.ToString();
-    }
-
-    // How a syllable's last consonant and the next syllable's first one are said together: the last one, and the next
-    // one when it changes. Indexes are Unicode's: final 6 ㄶ, 7 ㄷ, 15 ㅀ, 22 ㅈ, 23 ㅊ, 25 ㅌ, 27 ㅎ; initial 0 ㄱ,
-    // 2 ㄴ, 3 ㄷ, 5 ㄹ, 6 ㅁ, 11 ㅇ (none), 12 ㅈ, 18 ㅎ; vowel 20 ㅣ.
-    private static (string Final, string? Initial) Meet(int final, int initial, int vowel)
-    {
-        if (final == 0)
-        {
-            return ("", null);
-        }
-
-        if (initial == 11)
-        {
-            // ㄷ and ㅌ before 이 are said ㅈ and ㅊ: 같이 "gachi".
-            return final is 7 or 25 && vowel == 20 ? ("", final == 7 ? "j" : "ch") : ("", Carried[final]);
-        }
-
-        // ㅎ makes ㄱ, ㄷ, ㅈ next to it aspirated: 좋다 "jota", 많고 "manko", 축하 "chuka".
-        var withH = final is 6 or 15 or 27;
-        var rest = final switch { 6 => "n", 15 => "l", _ => "" };
-        if (withH && initial is 0 or 3 or 12)
-        {
-            return (rest, initial switch { 0 => "k", 3 => "t", _ => "ch" });
-        }
-
-        if (withH)
-        {
-            // 놓는 "nonneun", 싫네 "sille".
-            return initial == 2 ? (final == 15 ? ("l", "l") : ("n", null)) : (rest, null);
-        }
-
-        var sound = Finals[final];
-        if (initial == 18 && sound is "k" or "t" or "p")
-        {
-            return ("", final is 22 or 23 ? "ch" : sound);
-        }
-
-        // ㄴ and ㄹ together are said ㄹㄹ: 신라 "silla", 설날 "seollal".
-        if ((sound == "n" && initial == 5) || (sound == "l" && initial is 2 or 5))
-        {
-            return ("l", "l");
-        }
-
-        // Stops before ㄴ or ㅁ are said through the nose: 합니다 "hamnida", 먹는 "meongneun", 있는 "inneun".
-        var nasal = sound switch { "k" => "ng", "t" => "n", "p" => "m", _ => sound };
-        if (initial is 2 or 6)
-        {
-            return (nasal, null);
-        }
-
-        // ㄹ after any other consonant is said ㄴ: 종로 "jongno", 국립 "gungnip".
-        return initial == 5 ? (nasal, "n") : (sound, null);
     }
 
     /// <summary>

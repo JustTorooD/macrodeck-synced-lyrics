@@ -32,13 +32,22 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // the settling one about half way.
     private const double SpareWords = 1.5;
 
-    // A quarter more than the guessed growth comes off the spare, since letters only estimate width: a row that widened
-    // at all, for one frame, made the deck's first-fit layout switch and the line flicker.
-    private const double SpareMargin = 1.25;
-
     // Held words, and fast ones settling while the next grow, can add up to more growth than the spare holds; then every
     // word in the row grows less, by the same share, so the row never widens.
-    private static double GrowthScale(double grown) => grown * SpareMargin <= SpareWords ? 1 : SpareWords / (grown * SpareMargin);
+    private static double GrowthScale(double grown) => grown <= SpareWords ? 1 : SpareWords / grown;
+
+    // Arial's widths in ems, near enough for most sans fonts. Letter counts were not: "attention" guessed wider than
+    // drawn, the spare shrank too much, the row narrowed and the deck picked a bigger layout for one frame.
+    private static double Width(string text) => text.Sum(c => c switch
+    {
+        _ when Lyrics.IsCjk(c) || c is >= '가' and <= '힣' => 1.0,
+        'i' or 'j' or 'l' or '\'' or '.' or ',' or ':' or ';' or '!' or '|' => 0.24,
+        'f' or 't' or 'r' or 'I' or ' ' or '"' or '(' or ')' or '-' => 0.31,
+        'm' or 'M' or 'W' => 0.86,
+        'w' => 0.72,
+        _ when char.IsUpper(c) => 0.68,
+        _ => 0.556,
+    });
 
     // Ad-libs at 65% of their line's size: small enough to read as its subtitle, large enough to read at a glance.
     private const double AdLibSize = 0.65;
@@ -387,7 +396,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {
                         Key = RomanizeKey,
                         Label = "Romanization",
-                        Description = "Show Japanese lines in romaji when the lyrics source has them, and Korean in Latin letters.",
+                        Description = "Show lyrics in Latin letters: Japanese in romaji, Chinese in pinyin, and Korean, Cyrillic, Hindi and Punjabi spelled out.",
                         Binding = Bind.To(romanize),
                     },
                     new UiBooleanInput
@@ -808,26 +817,24 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 return items;
             }
 
-            string Longest() => Items().MaxBy(w => w.Text.Length)?.Text ?? "";
+            string Longest() => Items().MaxBy(w => Width(w.Text))?.Text ?? "";
 
             // A growing word widens its row, and a wider row made the deck's first-fit layout pick two rows until the
             // word shrank again, so the line jumped down and back up. An invisible copy of the row's longest word holds
             // room for the growth and shrinks by as much as the words grow, so the row keeps one width. It sits on the
             // side away from the alignment, half on each side when centred, so resting words line up with plain lines.
-            // Widths are taken as proportional to letters, close enough for a spare of a fifth of a word.
             double Grown()
             {
-                var longest = Math.Max(1, Longest().Length);
-                return Items().Sum(w => Growth(w) * w.Text.Length / longest);
+                var longest = Math.Max(0.1, Width(Longest()));
+                return Items().Sum(w => Growth(w) * Width(w.Text) / longest);
             }
 
             double Scale() => GrowthScale(Grown());
 
-            // The spare shrinks by more than the words grow, so a letter-count guess that runs short never widens the row.
             double Spare()
             {
                 var grown = Grown();
-                return Math.Max(0.001, WordGrowth * (SpareWords - (SpareMargin * grown * GrowthScale(grown))));
+                return Math.Max(0.001, WordGrowth * (SpareWords - (grown * GrowthScale(grown))));
             }
 
             // Node ids are capped at 128 characters and a word sits deep in the tree, so its keys are one or two letters.

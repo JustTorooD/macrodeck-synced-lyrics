@@ -21,11 +21,11 @@ public sealed class Pinyin(IReadOnlyDictionary<char, string> readings)
         new(File.ReadLines(path).Where(l => l.Length > 2 && l[0] != '#' && l[1] == '\t').ToDictionary(l => l[0], l => l[2..]));
 
     /// <summary>
-    /// The lines with a reading for each line in Chinese that has none. A song with any kana is Japanese, whose kanji
-    /// read otherwise, so it is left as it is.
+    /// The lines with a reading for each line in Chinese that has none. A Japanese song, whose kanji read otherwise, is
+    /// left as it is.
     /// </summary>
     public IReadOnlyList<LyricLine> Fill(IReadOnlyList<LyricLine> lines) =>
-        lines.Any(l => (l.Text.Main + l.Text.AdLib).Any(c => c is >= '぀' and <= 'ヿ'))
+        Romaji.IsJapanese(lines)
             ? lines
             : [.. lines.Select(l => l.Text.Reading.Length == 0 && (l.Text.Main + l.Text.AdLib).Any(readings.ContainsKey)
                 ? l with { Text = l.Text with { Reading = Read(l.Text.Main) + (l.Text.AdLib.Length > 0 ? $" ({Read(l.Text.AdLib)})" : "") } }

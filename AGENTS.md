@@ -15,6 +15,7 @@ SpotifyLyrics/
   LyricsEngine.cs         one per widget: follows the song, fetches, retries
   LyricsSources.cs        the lyrics sources and how their answers are compared
   Lyrics.cs               parsing, word timing, ad-libs, the word-by-word limits
+  Romanization.cs         the Romanization setting: readings, and Korean, Cyrillic, Hindi, Punjabi by rule
   LyricsCache.cs          saved lyrics in the plugin's data directory
   LyricsVariables.cs      the synced_lyrics_* variables
   Playback.cs, Spotify.cs the song sources: Windows media controls, Spotify Web API
@@ -22,15 +23,20 @@ SpotifyLyrics.Tests/
   Checks.cs               one NUnit test that runs every check, including the update size limit; it also compiles
                           LyricsServer/LyricsStore.cs to check what the server saves
 LyricsServer/             lyrics.solotoro.dev: the same comparison for every user, built from the plugin's own
-                          Lyrics.cs, LyricsSources.cs and LyricsCache.cs; overrides.json in its data folder fixes a song,
+                          Lyrics.cs, LyricsSources.cs, LyricsCache.cs and Romanization.cs; overrides.json in its data folder fixes a song,
                           reports.jsonl there lists songs users reported as wrong; Pinyin.cs adds Chinese readings from
                           pinyin.txt (Unicode's Unihan data, its licence notice at the top) to every answer
+                          Indic.cs adds Hindi and Punjabi readings from indic.txt (Google's Dakshina lexicons, CC BY-SA
+                          4.0, its notice at the top; only the words no annotator spelled the way Romanization.cs does)
+                          Romaji.cs adds Japanese readings from the romaji service in romaji/ (Python, cutlet with
+                          UniDic, pinned in requirements.txt with their licences), a second compose service with no
+                          port of its own; without it Japanese gets only the romaji its sources give
                           Admin.cs and admin.html: the owner's page at /admin for reports and fixes (LRC or TTML, for
                           songs added by Spotify link, read from open.spotify.com's public page), only when
                           /opt/synced-lyrics/admin.env on the VPS sets ADMIN_TOKEN; never commit or print that token
 ```
 
-The plugin asks the server first and falls back to the sources. After a change to those three files, redeploy the
+The plugin asks the server first and falls back to the sources. After a change to those four files, redeploy the
 server too (on the VPS, in `/opt/synced-lyrics/src`: `docker compose -f LyricsServer/compose.yaml up -d --build`), or
 the server and the plugin pick differently. A change to `LyricsCache.Format` also starts the server's saved songs over.
 Only the server sets `LookUpOriginalNames`: MusicBrainz allows one request a second per address, which every plugin

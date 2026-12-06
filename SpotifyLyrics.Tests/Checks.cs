@@ -183,7 +183,7 @@ public sealed class Checks
         // It becomes the line's reading, also when the upload wrote it over the line's own closing parenthesis.
         var readings = Lyrics.Parse("[00:01.00]ゆびきり (Yubikiri)\n[00:02.00]はりでも Monday (Hari demo Monday)\n[00:03.00]へい\n[00:04.00]しぬのがいいわ（しぬのがいいわ (Shinu no ga ii wa (shinu no ga ii wa))");
         Eq(string.Join("|", readings.Select(l => l.Text.Main + "/" + l.Text.AdLib + "/" + l.Text.Reading)), "ゆびきり//Yubikiri|はりでも Monday//Hari demo Monday|へい//|しぬのがいいわ/しぬのがいいわ/Shinu no ga ii wa (shinu no ga ii wa)");
-        Eq(string.Join("|", Lyrics.Romanized(readings).Select(l => l.Text.Main + "/" + l.Text.AdLib)), "Yubikiri/|Hari demo Monday/|へい/|Shinu no ga ii wa/shinu no ga ii wa");
+        Eq(string.Join("|", Romanization.Romanized(readings).Select(l => l.Text.Main + "/" + l.Text.AdLib)), "Yubikiri/|Hari demo Monday/|へい/|Shinu no ga ii wa/shinu no ga ii wa");
         Eq(string.Join("|", Lyrics.Parse("[00:01.00]ゆびきり (yeah)\n[00:02.00]はりでも\n[00:03.00]へい").Select(l => l.Text.AdLib + "/" + l.Text.Reading)), "yeah/|/|/");
         // An echo under every line is too short to read the line: it stays an ad-lib.
         Eq(string.Join("|", Lyrics.Parse("[00:01.00]しぬのがいいわ (yeah)\n[00:02.00]はりでもいいわ (oh)").Select(l => l.Text.AdLib + "/" + l.Text.Reading)), "yeah/|oh/");
@@ -194,13 +194,30 @@ public sealed class Checks
         Eq(Lyrics.OriginalTitle("Lemon", [("馬と鹿", 300), ("感電", 400)]), "Lemon");
         Eq(Lyrics.OriginalTitle("Lemon", [("Lemon", 20), ("レモン", 50)]), "Lemon");
         // Korean is spelled out by rule, word timing kept; a final consonant carries over to a syllable starting with a vowel.
-        Eq(Lyrics.Hangul("사랑해 (oh) 영어"), "saranghae (oh) yeongeo");
-        Eq(Lyrics.Hangul("먹어"), "meogeo");
+        Eq(Romanization.Hangul("사랑해 (oh) 영어"), "saranghae (oh) yeongeo");
+        Eq(Romanization.Hangul("먹어"), "meogeo");
         // Where two syllables meet, as said: nasal stops, ㄴ with ㄹ, ㄹ turned ㄴ, ㅎ, ㄷ/ㅌ before 이, silent ㅎ, double finals.
-        Eq(string.Join(" ", new[] { "감사합니다", "먹는", "있는", "신라", "설날", "종로", "국립", "좋다", "많고", "축하해", "같이", "굳이", "좋아", "괜찮아", "싫어", "없어", "읽어", "놓는" }.Select(Lyrics.Hangul)),
+        Eq(string.Join(" ", new[] { "감사합니다", "먹는", "있는", "신라", "설날", "종로", "국립", "좋다", "많고", "축하해", "같이", "굳이", "좋아", "괜찮아", "싫어", "없어", "읽어", "놓는" }.Select(Romanization.Hangul)),
             "gamsahamnida meongneun inneun silla seollal jongno gungnip jota manko chukahae gachi guji joa gwaenchana sireo eopseo ilgeo nonneun");
-        var korean = Lyrics.Romanized([new LyricLine(1, new LyricText("사랑해", "", [new LyricWord(1, 2, "사랑해")]))]);
+        var korean = Romanization.Romanized([new LyricLine(1, new LyricText("사랑해", "", [new LyricWord(1, 2, "사랑해")]))]);
         Eq(korean[0].Text.Main + "/" + korean[0].Text.Words![0].Text, "saranghae/saranghae");
+        // Cyrillic: the song's language from the letters only it uses, then that language's own spelling.
+        Eq(string.Join(" ", new[] { "Я тебя люблю", "Привіт, як справи", "Як справы, ўсё", "Обичам те, във", "Љубав и ћерка", "Ѓавол ќе", "Мен сени сүйөм" }.Select(Romanization.Guess)),
+            "Russian Ukrainian Belarusian Bulgarian Serbian Macedonian Kyrgyz");
+        Eq(Romanization.Cyrillic("Я тебя люблю, её ЩИТ (oh)", Romanization.Tongue.Russian), "Ya tebya lyublyu, yeyo SHCHIT (oh)");
+        Eq(Romanization.Cyrillic("Ще не вмерла моя, Україна, м'ята", Romanization.Tongue.Ukrainian), "Shche ne vmerla moia, Ukraina, myata");
+        Eq(Romanization.Cyrillic("Беларусь, ўсё", Romanization.Tongue.Belarusian), "Belarus, wsyo");
+        Eq(Romanization.Cyrillic("Щастие в България, път", Romanization.Tongue.Bulgarian), "Shtastie v Balgaria, pat");
+        Eq(Romanization.Cyrillic("Љубав, ЊЕГОВ, ђак, ћерка, џеп", Romanization.Tongue.Serbian), "Ljubav, NJEGOV, đak, ćerka, džep");
+        Eq(Romanization.Cyrillic("Ѓавол, ќе, ѕвезда, џеб, цвет", Romanization.Tongue.Macedonian), "Gjavol, kje, dzvezda, dzheb, cvet");
+        Eq(Romanization.Cyrillic("Жүрөгүм, өң, мен", Romanization.Tongue.Kyrgyz), "Jürögüm, öng, men");
+        // Hindi and Punjabi as written online: the carried "a" dropped where it is not said, long vowels short at the end.
+        Eq(string.Join(" ", new[] { "प्यार", "समझना", "दिल", "मेरा", "तेरी", "तू", "ज़िंदगी", "कमल", "मित्र", "में", "हैं", "ज्ञान", "चंपा", "अपना", "न", "दिलबर", "नहीं" }.Select(w => Romanization.Indic(w))),
+            "pyaar samajhna dil mera teri tu zindagi kamal mitra mein hain gyaan champa apna na dilbar nahin");
+        Eq(Romanization.Indic("ਦਿਲ ਪੱਕਾ ਬੱਚਾ ਸੋਹਣਾ ਜ਼ਿੰਦਗੀ ਤੇਰੇ ਨਾਲ।"), "dil pakka baccha sohna zindagi tere naal.");
+        Eq(Romanization.Indic("ਤੂੰ ਕਿਉਂ ਦੁਨੀਆ ਰਹਿ ਜ਼ਹਿਰ ਪਹਿਲਾਂ ਮੈਨੂੰ लिए हूँ"), "tu kiyun duniya reh zehr pehlan mainu liye hoon");
+        var cyrillic = Romanization.Romanized([new LyricLine(1, new LyricText("Привет мир", "", [new LyricWord(1, 2, "Привет"), new LyricWord(2, 3, "мир")]))]);
+        Eq(cyrillic[0].Text.Main + "/" + string.Join("|", cyrillic[0].Text.Words!.Select(w => w.Text)), "Privet mir/Privet|mir");
         // A word-timed line steps back for a break of 6 s or more after its last word, and after the last line; a short
         // pause, a break the lyrics already mark, and a line without word timing are left alone.
         LyricLine Sung(double at, double end) => new(at, new LyricText("go", "", [new LyricWord(at, end, "go")]));
@@ -215,8 +232,48 @@ public sealed class Checks
         var chinese = pinyin.Fill([new(1, new LyricText("我爱你，baby", "爱你")), new(2, new LyricText("你", "", Reading: "ni")), new(3, new LyricText("oh", ""))]);
         Eq(string.Join("|", chinese.Select(l => l.Text.Reading)), "wǒ ài nǐ, baby (ài nǐ)|ni|");
         Eq(pinyin.Fill([new(1, new LyricText("我", "")), new(2, new LyricText("あい", ""))])[0].Text.Reading, "");
+        // One stray の in a Chinese song keeps it Chinese.
+        LyricLine[] stray = [.. Enumerable.Range(1, 4).Select(i => new LyricLine(i, new LyricText("我爱你", ""))), new(5, new LyricText("の", ""))];
+        Eq(pinyin.Fill(stray)[0].Text.Reading, "wǒ ài nǐ");
+        Eq(LyricsServer.Romaji.IsJapanese(stray), false);
+        // The server asks the romaji service once per Japanese song, for each line's words and ad-libs, and fills only
+        // lines without a reading; a song without kana is not Japanese, and a service that fails leaves the lines as they were.
+        IReadOnlyList<string>? asked = null;
+        var romaji = new LyricsServer.Romaji((lines, _) =>
+        {
+            asked = lines;
+            return Task.FromResult<IReadOnlyList<string>?>([.. lines.Select(l => l.Length == 0 ? "" : $"r({l})")]);
+        });
+        var japanese = await romaji.FillAsync([
+            new(1, new LyricText("君の名は。", "")), new(2, new LyricText("baby 愛してる", "東京")),
+            new(3, new LyricText("夢", "", Reading: "yume")), new(4, new LyricText("oh", ""))], default);
+        Eq(string.Join("|", asked!), "君の名は。||baby 愛してる|東京");
+        Eq(string.Join("|", japanese.Select(l => l.Text.Reading)), "r(君の名は。)|r(baby 愛してる) (r(東京))|yume|");
+        Eq((await romaji.FillAsync([new(1, new LyricText("我爱你", ""))], default))[0].Text.Reading, "");
+        var down = new LyricsServer.Romaji((_, _) => throw new HttpRequestException("down"));
+        Eq((await down.FillAsync([new(1, new LyricText("あい", ""))], default))[0].Text.Reading, "");
+        // The server spells Hindi and Punjabi words from its word list, the rules for the rest, dotted letters matched
+        // either way they are written; the plugin pairs each spelling with its word, so the line keeps its timing.
+        var indic = new LyricsServer.Indic(new Dictionary<string, string> { ["प्यार"] = "pyar", ["ज़िंदगी".Normalize()] = "zindagi" });
+        var hindi = indic.Fill([new(1, new LyricText("मेरा प्यार, oh", "ज़िंदगी", [new(1, 2, "मेरा"), new(2, 3, "प्यार,"), new(3, 4, "oh")], [new(4, 5, "ज़िंदगी")]))]);
+        Eq(hindi[0].Text.Reading, "mera pyar, oh (zindagi)");
+        var paired = Romanization.Romanized(hindi)[0].Text;
+        Eq(paired.Main + "/" + string.Join("|", paired.Words!.Select(w => w.Text)) + "/" + paired.AdLib + "/" + paired.AdLibWords![0].Text, "mera pyar, oh/mera|pyar,|oh/zindagi/zindagi");
+        // A timed word without its token's comma still gets the word list's spelling; a dotted letter written as one
+        // character or two reads the same.
+        var bhagwan = new LyricsServer.Indic(new Dictionary<string, string> { ["भगवान"] = "bhagwan" }).Fill([new(1, new LyricText("मेरा भगवान,", "", [new(1, 2, "मेरा"), new(2, 3, "भगवान")]))]);
+        Eq(string.Join("|", Romanization.Romanized(bhagwan)[0].Text.Words!.Select(w => w.Text)), "mera|bhagwan");
+        Eq(Romanization.Indic("ਸ਼ਾਮ ਸ਼ਾਮ ज़रा"), "shaam shaam zara");
+        var table = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "LyricsServer", "indic.txt");
+        // The word list as shipped: its spellings are the ones most of Dakshina's annotators typed.
+        Eq(LyricsServer.Indic.Load(table).Fill([new(1, new LyricText("दिल नहीं ਤੂੰ", ""))])[0].Text.Reading, "dil nahin tun");
         // A line that opens with a quote timed on its own.
-        Eq(string.Join("|", Lyrics.Words([(1, 1.1, "\""), (1.1, 1.5, "Goodnight"), (1.5, 1.6, "\" "), (1.6, 2, "you")], "\"Goodnight\" you")!.Select(x => x.Text)), "Goodnight\"|you");
+        Eq(string.Join("|", Lyrics.Words([(1, 1.1, "\""), (1.1, 1.5, "Goodnight"), (1.5, 1.6, "\" "), (1.6, 2, "you")], "\"Goodnight\" you")!.Select(x => x.Text)), "\"Goodnight\"|you");
+        // An opening quote timed on its own opens the next word, with or without the space before it in its piece, and
+        // in ad-libs; it no longer glues two words into one.
+        Eq(string.Join("|", Lyrics.Words([(1, 1.4, "hello, "), (1.4, 1.5, "\""), (1.5, 2, "hello\"")], "hello, \"hello\"")!.Select(x => x.Text)), "hello,|\"hello\"");
+        Eq(string.Join("|", Lyrics.Words([(1, 1.4, "hello,"), (1.4, 1.5, " \""), (1.5, 2, "hello\"")], "hello, \"hello\"")!.Select(x => x.Text)), "hello,|\"hello\"");
+        Eq(string.Join("|", Lyrics.Words([(1, 1.4, "hello, "), (1.4, 1.5, "(\""), (1.5, 2, "hello\")")], "\"hello\"", adLib: true)!.Select(x => x.Text)), "\"hello\"");
         Eq(Lyrics.Words([(1, 2, "other ")], "long enough"), null);
         Eq(Lyrics.Words([(1, 2, "Yeah"), (2, 3, "!")], "Yeah!")?.Count, 1);
         Eq(Lyrics.Words([(1, 1.5, "Lyin' "), (1.5, 2, "****")], "Lyin' ****")?.Count, 2);
@@ -363,14 +420,20 @@ public sealed class Checks
             }
         }
 
-        // Words grow in full while the row's spare holds their growth with its margin, and less, by one share, past it,
+        // Words grow in full while the row's spare holds their growth, and less, by one share, past it,
         // so overlapping words never widen the row: a wider row made the layout switch and the line flicker.
         {
             var scale = typeof(LyricsIntegration).GetMethod("GrowthScale", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
             double Scaled(double grown) => (double)scale.Invoke(null, [grown])!;
             Eq(Scaled(0), 1.0);
-            Eq(Scaled(1.2), 1.0);
-            Eq(new[] { 1.3, 2.0, 4.0 }.All(g => Scaled(g) < 1 && 1.25 * g * Scaled(g) <= 1.5 + 1e-9), true);
+            Eq(Scaled(1.5), 1.0);
+            Eq(new[] { 1.6, 2.0, 4.0 }.All(g => Scaled(g) < 1 && Math.Abs((g * Scaled(g)) - 1.5) < 1e-9), true);
+            // Widths by letter: "attention" is narrower than "mmmmmmmmm", and kana as wide as a full em.
+            var width = typeof(LyricsIntegration).GetMethod("Width", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            double Wide(string t) => (double)width.Invoke(null, [t])!;
+            Eq(Wide("attention") < Wide("mmmmmmmmm") * 0.6, true);
+            Eq(Wide("あい"), 2.0);
+            Eq(Wide("사랑"), 2.0);
         }
 
         // The lyrics server saves a song once, never one without a length (it matches every version, so one user could
