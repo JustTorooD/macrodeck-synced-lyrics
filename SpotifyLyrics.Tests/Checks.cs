@@ -215,6 +215,10 @@ public sealed class Checks
         var chinese = pinyin.Fill([new(1, new LyricText("我爱你，baby", "爱你")), new(2, new LyricText("你", "", Reading: "ni")), new(3, new LyricText("oh", ""))]);
         Eq(string.Join("|", chinese.Select(l => l.Text.Reading)), "wǒ ài nǐ, baby (ài nǐ)|ni|");
         Eq(pinyin.Fill([new(1, new LyricText("我", "")), new(2, new LyricText("あい", ""))])[0].Text.Reading, "");
+        // One stray の in a Chinese song keeps it Chinese.
+        LyricLine[] stray = [.. Enumerable.Range(1, 4).Select(i => new LyricLine(i, new LyricText("我爱你", ""))), new(5, new LyricText("の", ""))];
+        Eq(pinyin.Fill(stray)[0].Text.Reading, "wǒ ài nǐ");
+        Eq(LyricsServer.Romaji.IsJapanese(stray), false);
         // The server asks the romaji service once per Japanese song, for each line's words and ad-libs, and fills only
         // lines without a reading; a song without kana is not Japanese, and a service that fails leaves the lines as they were.
         IReadOnlyList<string>? asked = null;
@@ -232,7 +236,12 @@ public sealed class Checks
         var down = new LyricsServer.Romaji((_, _) => throw new HttpRequestException("down"));
         Eq((await down.FillAsync([new(1, new LyricText("あい", ""))], default))[0].Text.Reading, "");
         // A line that opens with a quote timed on its own.
-        Eq(string.Join("|", Lyrics.Words([(1, 1.1, "\""), (1.1, 1.5, "Goodnight"), (1.5, 1.6, "\" "), (1.6, 2, "you")], "\"Goodnight\" you")!.Select(x => x.Text)), "Goodnight\"|you");
+        Eq(string.Join("|", Lyrics.Words([(1, 1.1, "\""), (1.1, 1.5, "Goodnight"), (1.5, 1.6, "\" "), (1.6, 2, "you")], "\"Goodnight\" you")!.Select(x => x.Text)), "\"Goodnight\"|you");
+        // An opening quote timed on its own opens the next word, with or without the space before it in its piece, and
+        // in ad-libs; it no longer glues two words into one.
+        Eq(string.Join("|", Lyrics.Words([(1, 1.4, "hello, "), (1.4, 1.5, "\""), (1.5, 2, "hello\"")], "hello, \"hello\"")!.Select(x => x.Text)), "hello,|\"hello\"");
+        Eq(string.Join("|", Lyrics.Words([(1, 1.4, "hello,"), (1.4, 1.5, " \""), (1.5, 2, "hello\"")], "hello, \"hello\"")!.Select(x => x.Text)), "hello,|\"hello\"");
+        Eq(string.Join("|", Lyrics.Words([(1, 1.4, "hello, "), (1.4, 1.5, "(\""), (1.5, 2, "hello\")")], "\"hello\"", adLib: true)!.Select(x => x.Text)), "\"hello\"");
         Eq(Lyrics.Words([(1, 2, "other ")], "long enough"), null);
         Eq(Lyrics.Words([(1, 2, "Yeah"), (2, 3, "!")], "Yeah!")?.Count, 1);
         Eq(Lyrics.Words([(1, 1.5, "Lyin' "), (1.5, 2, "****")], "Lyin' ****")?.Count, 2);
@@ -379,14 +388,19 @@ public sealed class Checks
             }
         }
 
-        // Words grow in full while the row's spare holds their growth with its margin, and less, by one share, past it,
+        // Words grow in full while the row's spare holds their growth, and less, by one share, past it,
         // so overlapping words never widen the row: a wider row made the layout switch and the line flicker.
         {
             var scale = typeof(LyricsIntegration).GetMethod("GrowthScale", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
             double Scaled(double grown) => (double)scale.Invoke(null, [grown])!;
             Eq(Scaled(0), 1.0);
-            Eq(Scaled(1.2), 1.0);
-            Eq(new[] { 1.3, 2.0, 4.0 }.All(g => Scaled(g) < 1 && 1.25 * g * Scaled(g) <= 1.5 + 1e-9), true);
+            Eq(Scaled(1.5), 1.0);
+            Eq(new[] { 1.6, 2.0, 4.0 }.All(g => Scaled(g) < 1 && Math.Abs((g * Scaled(g)) - 1.5) < 1e-9), true);
+            // Widths by letter: "attention" is narrower than "mmmmmmmmm", and kana as wide as a full em.
+            var width = typeof(LyricsIntegration).GetMethod("Width", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            double Wide(string t) => (double)width.Invoke(null, [t])!;
+            Eq(Wide("attention") < Wide("mmmmmmmmm") * 0.6, true);
+            Eq(Wide("あい"), 2.0);
         }
 
         // The lyrics server saves a song once, never one without a length (it matches every version, so one user could

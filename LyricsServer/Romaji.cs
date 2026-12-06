@@ -33,13 +33,20 @@ public sealed class Romaji(Func<IReadOnlyList<string>, CancellationToken, Task<I
     }
 
     /// <summary>
-    /// The lines with a reading for each Japanese line that has none. Only a song with kana is Japanese: kanji alone
-    /// are Chinese, which <see cref="Pinyin"/> reads.
+    /// Whether a song is Japanese: kana are a tenth or more of its CJK characters. Kanji alone are Chinese, which
+    /// <see cref="Pinyin"/> reads, and so is a Chinese song with a stray の (a shop name, a title).
     /// </summary>
+    public static bool IsJapanese(IReadOnlyList<LyricLine> lines)
+    {
+        var cjk = lines.SelectMany(l => l.Text.Main + l.Text.AdLib).Where(Lyrics.IsCjk).ToList();
+        return cjk.Count > 0 && cjk.Count(c => c is >= '぀' and <= 'ヿ') * 10 >= cjk.Count;
+    }
+
+    /// <summary>The lines with a reading for each line of a Japanese song that has none.</summary>
     public async Task<IReadOnlyList<LyricLine>> FillAsync(IReadOnlyList<LyricLine> lines, CancellationToken token)
     {
         var todo = lines.Where(l => l.Text.Reading.Length == 0 && (l.Text.Main + l.Text.AdLib).Any(Lyrics.IsCjk)).ToList();
-        if (read is null || todo.Count == 0 || !lines.Any(l => (l.Text.Main + l.Text.AdLib).Any(c => c is >= '぀' and <= 'ヿ')))
+        if (read is null || todo.Count == 0 || !IsJapanese(lines))
         {
             return lines;
         }

@@ -95,6 +95,8 @@ public static partial class Lyrics
         var words = new List<LyricWord>();
         var depth = 0;
         var open = false;
+        // An opening quote or bracket timed on its own waits for the word it opens.
+        var lead = "";
         foreach (var (start, end, raw) in pieces)
         {
             var kept = new System.Text.StringBuilder();
@@ -120,24 +122,44 @@ public static partial class Lyrics
             var word = piece.Trim();
             // A censored word ("****") or "&" is a word of its own, not punctuation of the word before.
             var isWord = word.Any(char.IsLetterOrDigit) || word.Contains('*') || word == "&";
+            // Quotes and brackets at the start of the line or after a space open the next word: glued to the word before,
+            // "hello, "hello"" lit up as one word.
+            var opening = !isWord && word.Length > 0 && word.All(c => Openers.Contains(c))
+                && (words.Count == 0 || !open || char.IsWhiteSpace(piece[0]));
+            if (opening)
+            {
+                lead += word;
+                open = false;
+                continue;
+            }
+
             if (word.Length > 0)
             {
-                if (glued || (words.Count > 0 && !isWord))
+                if (lead.Length == 0 && (glued || (words.Count > 0 && !isWord)))
                 {
                     // A syllable or trailing punctuation joins the word before it.
                     words[^1] = new LyricWord(words[^1].Start, Math.Max(words[^1].End, end), words[^1].Text + word);
                 }
                 else if (isWord)
                 {
-                    words.Add(new LyricWord(start, Math.Max(start, end), word));
+                    words.Add(new LyricWord(start, Math.Max(start, end), lead + word));
+                    lead = "";
                 }
             }
 
             open = word.Length > 0 ? !char.IsWhiteSpace(piece[^1]) : open && piece.Length == 0;
         }
 
+        if (lead.Length > 0 && words.Count > 0)
+        {
+            words[^1] = words[^1] with { Text = words[^1].Text + lead };
+        }
+
         return words.Count > 0 && Letters(string.Concat(words.Select(w => w.Text))) == Letters(text) ? words : null;
     }
+
+    // Marks that open what follows them; a comma or "!" after a space (French spacing) still closes the word before.
+    private const string Openers = "\"'“‘«„¿¡([{「『";
 
     /// <summary>A Chinese character, or Japanese kana or kanji: scripts written without spaces between words.</summary>
     public static bool IsCjk(char c) =>
