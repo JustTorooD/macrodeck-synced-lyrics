@@ -182,6 +182,7 @@ async function load() {
     cell(row, f.title); cell(row, f.artist); cell(row, length(f.duration), "num"); cell(row, f.lines, "num");
     cell(row, f.words ? "Word by word" : "By line");
     const td = cell(row, "", "actions");
+    button(td, "Edit…", () => editFix(f));
     button(td, "Remove", () => {
       if (confirm("Remove the fix for " + f.title + "? The sources' lyrics come back.")) act("unfix", f, "Removed the fix for " + f.title + ".");
     });
@@ -203,15 +204,29 @@ function showSongs() {
 }
 
 function addSong(song) {
-  if (!songs.some(s => s.title === song.title && s.artist === song.artist && Math.abs(s.duration - song.duration) <= 3)) songs.push(song);
+  if (!songs.some(s => sameSong(s, song))) songs.push(song);
   showSongs();
 }
 
-function openFixer(song) {
-  songs = song ? [{ title: song.title, artist: song.artist, duration: song.duration ?? 0 }] : [];
-  for (const id of ["ftitle", "fartist", "fduration", "flinks", "flyrics", "ffile"]) $(id).value = "";
+// The songs of the fix being edited, as saved: one taken out of the list loses its fix on save.
+let editing = [];
+const sameSong = (a, b) => a.title === b.title && a.artist === b.artist && Math.abs(a.duration - b.duration) <= 3;
+
+function openFixer(song, lyrics = "", fixed = []) {
+  songs = fixed.length ? [...fixed] : song ? [{ title: song.title, artist: song.artist, duration: song.duration ?? 0 }] : [];
+  editing = fixed;
+  for (const id of ["ftitle", "fartist", "fduration", "flinks", "ffile"]) $(id).value = "";
+  $("flyrics").value = lyrics;
+  $("fixtitle").textContent = fixed.length ? "Edit fix" : "Fix lyrics";
   showSongs();
   $("fixer").showModal();
+}
+
+async function editFix(f) {
+  try {
+    const fix = await api("lyrics", { title: f.title, artist: f.artist, duration: f.duration });
+    openFixer(null, fix.lyrics, fix.songs);
+  } catch (e) { say(e.message, true); }
 }
 
 $("faddlinks").addEventListener("click", async () => {
@@ -242,6 +257,7 @@ $("fixform").addEventListener("submit", async event => {
   if (songs.length === 0) { say("Add at least one song.", true); return; }
   try {
     await api("fix", { songs, lyrics: $("flyrics").value });
+    for (const old of editing.filter(o => !songs.some(s => sameSong(s, o)))) await api("unfix", old);
     $("fixer").close();
     say("Saved the fix for " + songs.map(s => s.title).join(", ") + ".");
     await load();

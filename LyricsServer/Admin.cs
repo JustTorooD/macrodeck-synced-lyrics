@@ -226,6 +226,16 @@ public static partial class Admin
             return Results.NoContent();
         });
 
+        // A fix's lyrics, with every song that shares them, so editing it changes them all.
+        api.MapPost("/lyrics", (SongRequest song) =>
+            ReadFixes(overrides) is var fixes && fixes.FirstOrDefault(f => SameFix(f, song.Title, song.Artist, song.Duration ?? 0)) is { } fix
+                ? Results.Ok(new
+                {
+                    lyrics = fix.Lyrics,
+                    songs = fixes.Where(f => f.Lyrics == fix.Lyrics).Select(f => new { f.Title, f.Artist, f.Duration }),
+                })
+                : Results.NotFound());
+
         api.MapPost("/unfix", async (SongRequest song) =>
         {
             await UpdateFixesAsync(fixes => [.. fixes.Where(f => !SameFix(f, song.Title, song.Artist, song.Duration ?? 0))]);
