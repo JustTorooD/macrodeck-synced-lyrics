@@ -363,10 +363,55 @@ public static partial class Lyrics
     /// </summary>
     public static IReadOnlyList<LyricLine> Parse(string lrc)
     {
-        var stamped = Stamped(lrc).Select(l => (l.Time, l.Text, Reading: ReadingOf(l.Text))).ToList();
-        var cjk = stamped.Count(l => l.Text.Any(IsCjk));
-        var readings = cjk > 0 && stamped.Count(l => l.Reading is not null) * 2 >= cjk;
-        return [.. stamped.Select(l => new LyricLine(l.Time, readings && l.Reading is { } r ? Split(r.Main) with { Reading = r.Reading } : Split(l.Text)))];
+        var all = Stamped(lrc).ToList();
+        // A break under a second only flashes the note between two lines. Some files also stamp a break a moment after
+        // the line written below it, inside that line's words, where it would cut the line short.
+        var stamped = all.Where((l, i) => !(WordStamp().Replace(l.Text, "").Trim().Length == 0
+            && ((i + 1 < all.Count && all[i + 1].Time - l.Time < 1)
+                || (i > 0 && WordStamp().Matches(all[i - 1].Text).Any(m => Clock(m) > l.Time))))).ToList();
+        var lines = stamped.Select((l, i) =>
+            {
+                var text = WordStamp().Replace(l.Text, "").Trim();
+                return (l.Time, Text: text, Pieces: WordPieces(l.Time, l.Text, i + 1 < stamped.Count ? stamped[i + 1].Time : double.MaxValue), Reading: ReadingOf(text));
+            })
+            .ToList();
+        var cjk = lines.Count(l => l.Text.Any(IsCjk));
+        var readings = cjk > 0 && lines.Count(l => l.Reading is not null) * 2 >= cjk;
+        return [.. lines.Select(l => readings && l.Reading is { } r ? new LyricLine(l.Time, Split(r.Main) with { Reading = r.Reading })
+            : l.Pieces is null ? new LyricLine(l.Time, Split(l.Text))
+            : FromLines([(l.Time, l.Text, l.Pieces)])[0])];
+    }
+
+    [GeneratedRegex(@"<(\d+):(\d+(?:\.\d+)?)>")]
+    private static partial Regex WordStamp();
+
+    private static double Clock(Match stamp) =>
+        (int.Parse(stamp.Groups[1].Value, CultureInfo.InvariantCulture) * 60) + double.Parse(stamp.Groups[2].Value, CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The timed pieces of an enhanced LRC line, where "&lt;mm:ss.xx&gt;" before a word is when it starts and the text before
+    /// the first one starts with the line; each piece ends when the next starts. Null for a line without such stamps.
+    /// </summary>
+    private static List<(double Start, double End, string Text)>? WordPieces(double time, string text, double nextLine)
+    {
+        var stamps = WordStamp().Matches(text);
+        if (stamps.Count == 0)
+        {
+            return null;
+        }
+
+        var starts = new List<(double Start, string Text)> { (time, text[..stamps[0].Index]) };
+        for (var i = 0; i < stamps.Count; i++)
+        {
+            var from = stamps[i].Index + stamps[i].Length;
+            var to = i + 1 < stamps.Count ? stamps[i + 1].Index : text.Length;
+            // Hand-made files have a stamp out of order now and then: a word never starts before the one before it.
+            starts.Add((Math.Max(starts[^1].Start, Clock(stamps[i])), text[from..to]));
+        }
+
+        // The last word has no stamp after it unless the file ends the line with one: it ends with the next line, a
+        // second at most, so it does not stay grown through a pause.
+        return [.. starts.Select((s, i) => (s.Start, i + 1 < starts.Count ? starts[i + 1].Start : Math.Clamp(nextLine, s.Start, s.Start + 1), s.Text))];
     }
 
     // Each timestamp of each line with the line's text, sorted by time.
@@ -375,9 +420,7 @@ public static partial class Lyrics
             .SelectMany(raw =>
             {
                 var text = Stamp().Replace(raw, "").Trim();
-                return Stamp().Matches(raw).Select(m => (
-                    Time: (int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * 60) + double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture),
-                    Text: text));
+                return Stamp().Matches(raw).Select(m => (Time: Clock(m), Text: text));
             })
             .OrderBy(l => l.Time);
 

@@ -29,6 +29,21 @@ public sealed class Checks
         Eq(Lyrics.FrameAt(l, 20).Progress, 0.0);
         Eq(Lyrics.FrameAt(l, 99).Outgoing, T("two"));
 
+        // Enhanced LRC: "<mm:ss>" before a word is when it starts; a stamp out of order never goes back, the last word
+        // ends with the next line or a second after it starts, and a stamp closing the line ends its last word.
+        var en = Lyrics.Parse("[length: 03:59]\n[00:01.00]red <00:01.50>blue, <00:01.40>green (oh <00:02.50>yeah)\n[00:05.00]one <00:05.20>two <00:05.60>\n[00:05.80]last <00:06.00>word");
+        Eq(en.Count, 3);
+        Eq(en[0].Text with { Words = null, AdLibWords = null }, new LyricText("red blue, green", "oh yeah"));
+        Eq(string.Join(" ", en[0].Text.Words!.Select(w => FormattableString.Invariant($"{w.Text}@{w.Start}-{w.End}"))), "red@1-1.5 blue,@1.5-1.5 green@1.5-2.5");
+        Eq(string.Join(" ", en[0].Text.AdLibWords!.Select(w => FormattableString.Invariant($"{w.Text}@{w.Start}-{w.End}"))), "oh@1.5-2.5 yeah@2.5-3.5");
+        Eq(en[1].Text.Main, "one two");
+        Eq(en[1].Text.Words![^1], new LyricWord(5.2, 5.6, "two"));
+        Eq(en[2].Text.Words![^1], new LyricWord(6, 7, "word"));
+
+        // A break stamped inside the words of the line before it, or under a second long, is left out.
+        var shortBreaks = Lyrics.Parse("[00:01.00]first line\n[00:05.40]\n[00:05.00]one <00:06.00>two <00:07.00>three\n[00:09.00]\n[00:09.50]after\n[00:12.00]\n[00:20.00]end");
+        Eq(string.Join("|", shortBreaks.Select(b => FormattableString.Invariant($"{b.Time}:{b.Text.Main}"))), $"1:first line|5:one two three|9.5:after|12:{Lyrics.Instrumental}|20:end");
+
         // Lines from a source that already split them (lrcmux).
         var fl = Lyrics.FromLines([Line(12.5, "b (yo)"), Line(3.0, "a"), Line(20, "")]);
         Eq(fl.Count, 3);
