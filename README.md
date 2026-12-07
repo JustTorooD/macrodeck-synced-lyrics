@@ -120,8 +120,11 @@ docker compose -f LyricsServer/compose.yaml up -d --build
 
 It keeps its saved songs, fixes and reports in the folder mounted at `/data`. Each user may ask for 30 songs a minute
 and send 10 reports an hour. When the environment sets `ADMIN_TOKEN` to a random value of at least 32 characters, the
-owner's page at `/admin` lists reported songs and fixes a song for everyone with LRC or TTML lyrics; without it there
-is no admin page. Its data files keep their own licences, named at the top of each: `pinyin.txt` the Unicode License
+owner's page at `/admin` lists reported songs and fixes a song for everyone with LRC or TTML lyrics, or with one
+source's lyrics; it also shows what each source answers for any song, how the sources are doing, and daily counts.
+Without it there is no admin page. With `DISCORD_BOT_TOKEN` and `DISCORD_OWNER_ID` set too, a Discord bot messages the
+owner each new report, with buttons to dismiss it or forget the saved lyrics; the owner adds the bot to a Discord
+server they are in, or it cannot message them. Its data files keep their own licences, named at the top of each: `pinyin.txt` the Unicode License
 v3, `indic.txt` CC BY-SA 4.0.
 
 ## Build

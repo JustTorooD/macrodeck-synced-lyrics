@@ -31,9 +31,14 @@ LyricsServer/             lyrics.solotoro.dev: the same comparison for every use
                           Romaji.cs adds Japanese readings from the romaji service in romaji/ (Python, cutlet with
                           UniDic, pinned in requirements.txt with their licences), a second compose service with no
                           port of its own; without it Japanese gets only the romaji its sources give
-                          Admin.cs and admin.html: the owner's page at /admin for reports and fixes (LRC or TTML, for
-                          songs added by Spotify link, read from open.spotify.com's public page), only when
-                          /opt/synced-lyrics/admin.env on the VPS sets ADMIN_TOKEN; never commit or print that token
+                          Admin.cs and admin.html: the owner's page at /admin for reports and fixes (LRC or TTML, or
+                          a source to always use, for songs added by Spotify link, read from open.spotify.com's public
+                          page), a look at any song's sources, health, and daily counts in stats.json; one change to
+                          the fixes can be undone from overrides.json.bak; only when /opt/synced-lyrics/admin.env on
+                          the VPS sets ADMIN_TOKEN; never commit or print that token
+                          Discord.cs: a bot that messages the owner each new report with buttons, only when admin.env
+                          sets DISCORD_BOT_TOKEN and DISCORD_OWNER_ID; no Discord package, the REST API and gateway by
+                          hand; never commit or print that token
 ```
 
 The plugin asks the server first and falls back to the sources. After a change to those four files, redeploy the

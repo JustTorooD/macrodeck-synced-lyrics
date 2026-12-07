@@ -159,6 +159,13 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
                 ["refresh_token"] = login.RefreshToken,
                 ["client_id"] = login.ClientId,
             }, token);
+            // Disconnected, or logged in again, while Spotify answered: that answer belongs to a login that is gone,
+            // and saving it would bring the old login back.
+            if (_login != login)
+            {
+                return null;
+            }
+
             if (answer is null)
             {
                 // Spotify no longer accepts this login, for example because access was removed in the account.
@@ -304,37 +311,50 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
 }
 
 /// <summary>
-/// What plays on the user's Spotify account on any device, from Spotify's API. Spotify is asked at most
-/// once a second; in between, the position moves on with the clock.
+/// What plays on the user's Spotify account on any device, from Spotify's API. Spotify is asked at most once a
+/// second, every few seconds while nothing plays; in between, the position moves on with the clock.
 /// </summary>
 public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IPlaybackSource, IDisposable
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
 
+    // Paused or stopped: a slower pace spares the user's Spotify app limit, and pressing play shows within it.
+    private static readonly TimeSpan IdlePollInterval = TimeSpan.FromSeconds(3);
+
+    // A failed answer or two keep the song: one slow or refused request must not blank the lyrics and load them again.
+    private static readonly TimeSpan KeepThroughFailures = TimeSpan.FromSeconds(5);
+
     private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private Playback? _last;
-    private DateTimeOffset _lastAt;
+
+    // The answer and when it came, swapped as one, since a poll writes them while a frame reads them.
+    private Seen _seen = new(null, DateTimeOffset.MinValue);
     private DateTimeOffset _nextPoll;
+    private Task? _polling;
+    private bool _failing;
     private string? _trackId;
     private bool _queueRead;
+
+    private sealed record Seen(Playback? Playback, DateTimeOffset At);
 
     public string? Problem { get; private set; }
 
     public Track? Next { get; private set; }
 
+    /// <summary>The last answer, moved on by the clock. A poll due runs in the background: frames never wait on it.</summary>
     public async Task<Playback?> ReadAsync(CancellationToken token)
     {
         await _gate.WaitAsync(token);
         try
         {
-            if (DateTimeOffset.Now >= _nextPoll)
+            if (DateTimeOffset.Now >= _nextPoll && _polling is not { IsCompleted: false })
             {
                 _nextPoll = DateTimeOffset.Now + PollInterval;
-                await PollAsync(token);
+                _polling = Task.Run(() => PollAsync(token), token);
             }
 
-            return _last is { Playing: true } last ? last with { Position = last.Position + (DateTimeOffset.Now - _lastAt) } : _last;
+            var seen = _seen;
+            return seen.Playback is { Playing: true } last ? last with { Position = last.Position + (DateTimeOffset.Now - seen.At) } : seen.Playback;
         }
         finally
         {
@@ -342,11 +362,20 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
         }
     }
 
+    private void Answer(Playback? playback, string? problem)
+    {
+        (_seen, Problem, _failing) = (new Seen(playback, DateTimeOffset.Now), problem, false);
+        if (playback is not { Playing: true })
+        {
+            _nextPoll = DateTimeOffset.Now + IdlePollInterval;
+        }
+    }
+
     private async Task PollAsync(CancellationToken token)
     {
         if (!account.IsConnected)
         {
-            (_last, Problem) = (null, "Connect Spotify in this widget's settings");
+            Answer(null, "Connect Spotify in this widget's settings");
             return;
         }
 
@@ -354,7 +383,7 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
         {
             if (await account.AccessTokenAsync(token) is not { } access)
             {
-                (_last, Problem) = (null, "Spotify login expired: connect again in the settings");
+                Answer(null, "Spotify login expired: connect again in the settings");
                 return;
             }
 
@@ -364,7 +393,7 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
             switch (response.StatusCode)
             {
                 case HttpStatusCode.NoContent:
-                    (_last, Problem) = (null, null);
+                    Answer(null, null);
                     return;
                 case HttpStatusCode.Unauthorized:
                     account.ForgetAccessToken();
@@ -377,21 +406,20 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
             response.EnsureSuccessStatusCode();
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
             var root = json.RootElement;
-            _lastAt = DateTimeOffset.Now;
-            Problem = null;
             // Podcasts and ads have no lyrics, so they count as nothing playing.
             if (!root.TryGetProperty("item", out var item) || item.ValueKind != JsonValueKind.Object
                 || root.GetProperty("currently_playing_type").GetString() != "track")
             {
-                _last = null;
+                Answer(null, null);
                 return;
             }
 
             var track = TrackOf(item);
-            _last = new Playback(
+            var playback = new Playback(
                 track,
                 TimeSpan.FromMilliseconds(root.TryGetProperty("progress_ms", out var progress) && progress.ValueKind == JsonValueKind.Number ? progress.GetInt64() : 0),
                 root.GetProperty("is_playing").GetBoolean());
+            Answer(playback, null);
 
             // A local file has no id.
             var id = item.TryGetProperty("id", out var trackId) && trackId.GetString() is { } known ? known : $"{track.Artist}|{track.Title}";
@@ -402,7 +430,7 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
 
             // Half way through, once a song queued during it is likely there, and still well before it ends. Not
             // awaited: the widget reads playback every frame and must not wait on it.
-            if (!_queueRead && _last.Position * 2 >= track.Duration)
+            if (!_queueRead && playback.Position * 2 >= track.Duration)
             {
                 _queueRead = true;
                 _ = Task.Run(async () =>
@@ -418,9 +446,17 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
         catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException
             || (ex is TaskCanceledException && !token.IsCancellationRequested))
         {
-            logger.LogInformation(ex, "Could not read Spotify's playback");
-            Problem = "Can't reach Spotify";
-            _last = null;
+            // Once per run of failures: offline all day would otherwise log every second.
+            if (!_failing)
+            {
+                logger.LogInformation(ex, "Could not read Spotify's playback");
+                _failing = true;
+            }
+
+            if (DateTimeOffset.Now - _seen.At >= KeepThroughFailures)
+            {
+                (_seen, Problem) = (new Seen(null, _seen.At), "Can't reach Spotify");
+            }
         }
     }
 

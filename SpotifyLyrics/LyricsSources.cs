@@ -39,6 +39,8 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     private readonly HttpClient _http = new()
     {
         Timeout = TimeSpan.FromSeconds(10),
+        // Far above any lyrics answer: one broken or hostile source must not run the server's 256 MB out.
+        MaxResponseContentBufferSize = 4 * 1024 * 1024,
         // lrcmux asks every client to name itself.
         DefaultRequestHeaders = { { "User-Agent", "SpotifyLyricsForMacroDeck" } },
     };
@@ -67,6 +69,12 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     /// the player's. Only the lyrics server does: MusicBrainz allows one request a second for each address.
     /// </summary>
     public bool LookUpOriginalNames { get; init; }
+
+    /// <summary>Told each time a source answers (true) or cannot be reached (false); the server's admin page shows it.</summary>
+    public Action<string, bool>? Answered { get; init; }
+
+    /// <summary>Told which source each pick from the sources came from.</summary>
+    public Action<string>? Picked { get; init; }
 
     private readonly SemaphoreSlim _musicBrainz = new(1, 1);
 
@@ -279,6 +287,11 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
         }
 
         var picked = Lyrics.Pick(candidates, await reference);
+        if (picked is not null)
+        {
+            Picked?.Invoke(picked.Source);
+        }
+
         if (picked is null || !picked.Lines.Any(l => l.Text.Words is not null) || picked.Lines.Any(l => l.Text.AdLib.Length > 0))
         {
             return (Lyrics.BorrowReadings(picked?.Lines ?? [], candidates.Select(c => c.Lines)), complete);
@@ -328,29 +341,28 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     }
 
     /// <summary>The source's lyrics, an empty candidate when it has none, or null when it could not be reached.</summary>
-    private async Task<LyricsCandidate?> TryFetchAsync(string source, Track track, CancellationToken token)
+    public async Task<LyricsCandidate?> TryFetchAsync(string source, Track track, CancellationToken token)
     {
         try
         {
-            if (source == LyricsChoices.Lrclib)
-            {
-                return await FetchLrclibAsync(track, token);
-            }
-
-            var lines = source switch
-            {
-                LyricsChoices.Unison => await FetchUnisonAsync(track, token),
-                LyricsChoices.LrcRed => await FetchLrcRedAsync(track, token),
-                LyricsChoices.Netease => await FetchNeteaseAsync(track, token),
-                _ => await FetchLrcmuxAsync(source, track, token),
-            };
-            return new LyricsCandidate(source, lines);
+            var candidate = source == LyricsChoices.Lrclib
+                ? await FetchLrclibAsync(track, token)
+                : new LyricsCandidate(source, source switch
+                {
+                    LyricsChoices.Unison => await FetchUnisonAsync(track, token),
+                    LyricsChoices.LrcRed => await FetchLrcRedAsync(track, token),
+                    LyricsChoices.Netease => await FetchNeteaseAsync(track, token),
+                    _ => await FetchLrcmuxAsync(source, track, token),
+                });
+            Answered?.Invoke(source, true);
+            return candidate;
         }
         // Any failure, not only network and JSON ones: lyrics that are not valid XML or an LRC time too large to read
         // must cost this source only, or the whole fetch fails and the song never gets lyrics.
         catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
         {
             logger.LogInformation(ex, "Lyrics source {Source} did not answer", source);
+            Answered?.Invoke(source, false);
             return null;
         }
     }

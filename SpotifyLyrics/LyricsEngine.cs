@@ -193,15 +193,25 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                 retryAt = DateTimeOffset.MaxValue;
                 // Not "♪": that mark means an instrumental break, and loading must not look like one.
                 Show(LyricsFrame.Message("Loading lyrics"));
-                // Windows can update the title before the duration, so read the song again once it has settled.
-                await Task.Delay(800, token);
-                if (await source.ReadAsync(token) is { } settled && $"{settled.Track.Artist}|{settled.Track.Title}" == key)
+                try
                 {
-                    track = settled.Track;
-                }
+                    // Windows can update the title before the duration, so read the song again once it has settled.
+                    // Spotify's API gives both at once.
+                    if (source is WindowsPlayback)
+                    {
+                        await Task.Delay(800, token);
+                        if (await source.ReadAsync(token) is { } settled && $"{settled.Track.Artist}|{settled.Track.Title}" == key)
+                        {
+                            track = settled.Track;
+                        }
+                    }
 
-                if (track.Title.Length > 0 && track.Artist.Length > 0)
-                {
+                    if (track.Title.Length == 0 || track.Artist.Length == 0)
+                    {
+                        Show(LyricsFrame.Message("No synced lyrics"));
+                        continue;
+                    }
+
                     Playing = track;
                     try
                     {
@@ -221,6 +231,12 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                         Show(LyricsFrame.Message("Lyrics unavailable"));
                         retryAt = DateTimeOffset.Now + RetryDelay;
                     }
+                }
+                // Stopped mid-load, as when the widget closes: the song is not loaded, so the next start loads it.
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    _song = null;
+                    throw;
                 }
 
                 continue;
