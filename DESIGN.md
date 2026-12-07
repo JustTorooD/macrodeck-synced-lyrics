@@ -71,6 +71,7 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
   that over guessing an end. 6 s, so the short pauses between sung lines do not flicker.
 - Frames are sent about every 36 ms, under Macro Deck's 30 updates per second. Requested ("smoother").
 - **Reduce motion** in the widget's settings turns off every slide, zoom, turn and word growth; only fades and word colours remain.
+- **Animation** sets how many updates the widget sends: Smooth ticks every 36 ms, just under the 30 a second Macro Deck accepts, Balanced every 67 ms, and Light keeps each frame the same until a word lights up or the line changes, so equal frames send nothing. Light also turns the motion off, as Reduce motion does, and swaps the logo without fading.
 
 ## Layout (rhythm 1: one fixed composition)
 

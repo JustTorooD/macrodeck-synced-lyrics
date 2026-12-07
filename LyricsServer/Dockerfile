@@ -2,7 +2,7 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY SpotifyLyrics/Lyrics.cs SpotifyLyrics/LyricsSources.cs SpotifyLyrics/LyricsCache.cs SpotifyLyrics/Romanization.cs SpotifyLyrics/
-COPY LyricsServer/LyricsServer.csproj LyricsServer/Program.cs LyricsServer/LyricsStore.cs LyricsServer/Pinyin.cs LyricsServer/Romaji.cs LyricsServer/Indic.cs LyricsServer/pinyin.txt LyricsServer/indic.txt LyricsServer/Admin.cs LyricsServer/admin.html LyricsServer/
+COPY LyricsServer/LyricsServer.csproj LyricsServer/Program.cs LyricsServer/LyricsStore.cs LyricsServer/Pinyin.cs LyricsServer/Romaji.cs LyricsServer/Indic.cs LyricsServer/pinyin.txt LyricsServer/indic.txt LyricsServer/Admin.cs LyricsServer/Discord.cs LyricsServer/admin.html LyricsServer/
 RUN dotnet publish LyricsServer/LyricsServer.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0

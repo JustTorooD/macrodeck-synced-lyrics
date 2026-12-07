@@ -41,6 +41,8 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
     // Slow answers in a row before asking Windows for the media controls afresh.
     private const int SlowBeforeReconnect = 3;
 
+    // Every PC-source widget shares this reader: one read at a time, so a slow answer counts once.
+    private readonly SemaphoreSlim _gate = new(1, 1);
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private int _slow;
     private GlobalSystemMediaTransportControlsSessionMediaProperties? _media;
@@ -52,6 +54,19 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
     public Track? Next => null;
 
     public async Task<Playback?> ReadAsync(CancellationToken token)
+    {
+        await _gate.WaitAsync(token);
+        try
+        {
+            return await ReadOnceAsync();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<Playback?> ReadOnceAsync()
     {
         try
         {

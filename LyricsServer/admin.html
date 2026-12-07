@@ -8,6 +8,7 @@
 <style>
   :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 65%, transparent); }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 24px 20px 64px; }
   h1 { font-size: 22px; margin: 0 0 4px; }
   h2 { font-size: 17px; margin: 32px 0 8px; }
@@ -20,17 +21,23 @@
   td.actions { white-space: nowrap; text-align: right; }
   button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; min-height: 32px; }
   button.primary { background: #1f7a52; border-color: #1f7a52; color: #fff; }
-  button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #2d9d6b; outline-offset: 2px; }
-  input, textarea { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #2d9d6b; outline-offset: 2px; }
+  input, textarea, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
+  select option { background: Canvas; }
   textarea { font-family: ui-monospace, monospace; font-size: 13px; min-height: 280px; }
   label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
   .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
   .row > div { flex: 1 1 200px; }
-  #status { min-height: 1.5em; margin: 12px 0; }
-  #status.error { color: #c0392b; }
+  .status { min-height: 1.5em; margin: 12px 0; }
+  .status.error, .error { color: #c0392b; }
+  .warning { border: 1px solid #c0392b; border-radius: 6px; padding: 8px 12px; }
   dialog { border: 1px solid var(--line); border-radius: 10px; width: min(720px, 94vw); padding: 20px; color: inherit; background: Canvas; }
   dialog::backdrop { background: rgb(0 0 0 / 0.45); }
   .empty { color: var(--soft); padding: 12px 0; }
+  #pline { font-size: 24px; font-weight: 600; min-height: 1.5em; margin: 16px 0 4px; }
+  #pline .sung { color: #2d9d6b; }
+  #preading, #pnext { color: var(--soft); min-height: 1.5em; }
+  #pnext { font-size: 18px; margin-bottom: 16px; }
 </style>
 </head>
 <body>
@@ -45,25 +52,54 @@
   <button class="primary" type="submit">Sign in</button>
 </form>
 
-<div id="status" role="status" aria-live="polite"></div>
+<div id="status" class="status" role="status" aria-live="polite"></div>
 
 <main id="main" hidden>
   <div class="row"><button type="button" id="refresh">Refresh</button><button type="button" id="signout">Sign out</button></div>
+  <p id="full" class="warning" hidden>The reports file is full: new reports are turned away until you dismiss some.</p>
 
   <h2>Reported songs</h2>
-  <p class="soft">Fix replaces the song's lyrics for everyone with LRC you paste. Forget saved drops the server's copy, so the next play asks the sources again. Dismiss removes the reports.</p>
+  <p class="soft">Fix replaces the song's lyrics for everyone. Look up shows what each source answers. Forget saved drops the server's copy, so the next play asks the sources again. Dismiss removes the reports.</p>
   <table>
     <thead><tr><th>Song</th><th>Artist</th><th class="num">Length</th><th>Source</th><th class="num">Reports</th><th>Last report</th><th></th></tr></thead>
     <tbody id="reports"></tbody>
   </table>
 
+  <h2>Look up a song</h2>
+  <form id="lookform" class="row" autocomplete="off">
+    <div style="flex-basis:100%"><label for="llink">Spotify link</label><input id="llink" placeholder="https://open.spotify.com/track/..."></div>
+    <div><label for="ltitle">Or title</label><input id="ltitle" maxlength="300"></div>
+    <div><label for="lartist">Artist</label><input id="lartist" maxlength="300"></div>
+    <div style="flex:0 1 140px"><label for="lduration">Length (seconds)</label><input id="lduration" type="number" min="0" max="7200" step="0.001"></div>
+    <button class="primary" type="submit">Look up</button>
+  </form>
+  <div id="lookres"></div>
+
   <h2>Fixes</h2>
-  <p class="soft">Songs whose lyrics come from overrides.json instead of the sources. Users who saved the old lyrics keep them for up to 30 days, unless they reported the song.</p>
+  <p class="soft">Songs whose lyrics come from overrides.json instead of the sources' pick. Users who saved the old lyrics keep them for up to 30 days, unless they reported the song.</p>
+  <div class="row">
+    <div><label for="fsearch">Search</label><input id="fsearch" type="search" placeholder="Title or artist"></div>
+    <button type="button" id="newfix">Add a fix</button>
+    <button type="button" id="undo">Undo last change</button>
+  </div>
   <table>
-    <thead><tr><th>Song</th><th>Artist</th><th class="num">Length</th><th class="num">Lines</th><th>Timing</th><th></th></tr></thead>
+    <thead><tr><th>Songs</th><th>Lyrics</th><th>Timing</th><th></th></tr></thead>
     <tbody id="fixes"></tbody>
   </table>
-  <p><button type="button" id="newfix">Add a fix</button></p>
+
+  <h2>Health</h2>
+  <p class="soft" id="health"></p>
+  <table>
+    <thead><tr><th>Source</th><th>Last answer</th><th>Last failure</th><th class="num">Failures in a row</th></tr></thead>
+    <tbody id="sources"></tbody>
+  </table>
+  <p class="soft">Since the server last started.</p>
+
+  <h2>Answers a day</h2>
+  <table>
+    <thead><tr><th>Day (UTC)</th><th class="num">Asked</th><th class="num">From fixes</th><th class="num">Saved</th><th class="num">Fetched</th><th class="num">No lyrics</th><th class="num">Failed</th><th>Picked sources</th></tr></thead>
+    <tbody id="days"></tbody>
+  </table>
 </main>
 
 <dialog id="fixer" aria-labelledby="fixtitle">
@@ -92,11 +128,24 @@
       <p class="soft">Title and artist as Spotify shows them. A length of 0 fixes every version of the song.</p>
     </details>
 
-    <label for="ffile">Lyrics file (TTML or LRC)</label>
-    <input id="ffile" type="file" accept=".ttml,.xml,.lrc,.txt">
-    <label for="flyrics">Or paste them</label>
-    <textarea id="flyrics" required spellcheck="false" placeholder="[00:12.34]First line&#10;[00:15.67]Second line&#10;&#10;or a TTML document, &lt;tt ...&gt;"></textarea>
-    <p class="soft">TTML, as Apple Music's lyrics, keeps each word's timing, so the widget can draw them word by word.</p>
+    <label for="fsource">Lyrics from</label>
+    <select id="fsource"><option value="">The lyrics below</option></select>
+    <p class="soft">A source instead of lyrics: the songs always get that source's lyrics, with its later corrections.</p>
+
+    <div id="ftext">
+      <label for="ffile">Lyrics file (TTML or LRC)</label>
+      <input id="ffile" type="file" accept=".ttml,.xml,.lrc,.txt">
+      <label for="flyrics">Or paste them</label>
+      <textarea id="flyrics" spellcheck="false" placeholder="[00:12.34]First line&#10;[00:15.67]Second line&#10;&#10;or a TTML document, &lt;tt ...&gt;"></textarea>
+      <p id="fcheck" class="soft" aria-live="polite"></p>
+      <div class="row">
+        <div style="flex:0 1 180px"><label for="fshift">Shift every time by (seconds)</label><input id="fshift" type="number" step="0.01" min="-600" max="600" placeholder="-0.5 is earlier"></div>
+        <button type="button" id="fshiftgo">Shift</button>
+        <button type="button" id="fpreview">Preview</button>
+      </div>
+      <p class="soft">TTML, as Apple Music's lyrics, and LRC with &lt;mm:ss.xx&gt; before each word keep each word's timing, so the widget can draw them word by word.</p>
+    </div>
+    <div class="status" role="status" aria-live="polite"></div>
     <div class="row" style="justify-content:end">
       <button type="button" id="fixcancel">Cancel</button>
       <button class="primary" type="submit">Save fix</button>
@@ -104,13 +153,29 @@
   </form>
 </dialog>
 
+<dialog id="previewer" aria-labelledby="ptitle">
+  <h2 id="ptitle" style="margin-top:0">Preview</h2>
+  <div id="pline"></div>
+  <div id="preading"></div>
+  <div id="pnext"></div>
+  <div class="row">
+    <button type="button" class="primary" id="pplay">Play</button>
+    <div><label for="pseek">Time <span id="pclock">0:00.0</span></label><input id="pseek" type="range" min="0" step="0.1" value="0"></div>
+    <button type="button" id="pclose">Close</button>
+  </div>
+</dialog>
+
 <script>
 const $ = id => document.getElementById(id);
 let token = sessionStorage.getItem("adminToken") || "";
+let sources = [];
 
+// Messages go where the owner is looking: inside an open window, else at the top of the page.
 function say(text, error = false) {
-  $("status").textContent = text;
-  $("status").className = error ? "error" : "";
+  const open = [...document.querySelectorAll("dialog")].reverse().find(d => d.open);
+  const where = open?.querySelector(".status") ?? $("status");
+  where.textContent = text;
+  where.className = "status" + (error ? " error" : "");
 }
 
 async function api(path, body) {
@@ -125,7 +190,9 @@ async function api(path, body) {
 }
 
 const length = s => s ? Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0") : "any";
-const when = iso => new Date(iso).toLocaleString();
+const when = iso => iso ? new Date(iso).toLocaleString() : "never";
+const sourceName = id => id === "auto" ? "Automatic" : sources.find(s => s.id === id)?.label ?? id;
+const gb = bytes => (bytes / 1073741824).toFixed(1) + " GB";
 
 function cell(row, text, className) {
   const td = row.insertCell();
@@ -149,47 +216,217 @@ function empty(body, columns, text) {
   td.textContent = text;
 }
 
-async function act(path, song, done) {
+async function act(path, body, done) {
   try {
-    await api(path, { title: song.title, artist: song.artist, duration: song.duration, choice: song.choice });
+    await api(path, body);
     say(done);
     await load();
   } catch (e) { say(e.message, true); }
 }
 
+const songOf = s => ({ title: s.title, artist: s.artist, duration: s.duration ?? 0 });
+
+let fixes = [];
+
 async function load() {
   const state = await api("state");
+  sources = state.sources;
   $("stats").textContent = state.saved.songs + " songs saved on the server, " + (state.saved.bytes / 1048576).toFixed(1) + " MB.";
+  $("full").hidden = !state.reportsFull;
+  $("undo").disabled = !state.canUndo;
 
   const reports = $("reports");
   reports.replaceChildren();
   if (state.reports.length === 0) empty(reports, 7, "No reports.");
   for (const r of state.reports) {
     const row = reports.insertRow();
-    cell(row, r.title); cell(row, r.artist); cell(row, length(r.duration), "num"); cell(row, r.choice);
+    cell(row, r.title); cell(row, r.artist); cell(row, length(r.duration), "num"); cell(row, sourceName(r.choice));
     cell(row, r.count, "num"); cell(row, when(r.last));
     const td = cell(row, "", "actions");
-    button(td, "Fix…", () => openFixer(r));
-    button(td, "Forget saved", () => act("forget", r, "Forgot the saved lyrics of " + r.title + "."));
-    button(td, "Dismiss", () => act("dismiss", r, "Dismissed the reports of " + r.title + "."));
+    button(td, "Fix…", () => openFixer([songOf(r)]));
+    button(td, "Look up", () => lookUp(songOf(r)));
+    button(td, "Forget saved", () => act("forget", { ...songOf(r), choice: r.choice }, "Forgot the saved lyrics of " + r.title + "."));
+    button(td, "Dismiss", () => act("dismiss", songOf(r), "Dismissed the reports of " + r.title + "."));
   }
 
-  const fixes = $("fixes");
-  fixes.replaceChildren();
-  if (state.fixes.length === 0) empty(fixes, 6, "No fixes.");
-  for (const f of state.fixes) {
-    const row = fixes.insertRow();
-    cell(row, f.title); cell(row, f.artist); cell(row, length(f.duration), "num"); cell(row, f.lines, "num");
-    cell(row, f.words ? "Word by word" : "By line");
+  fixes = state.fixes;
+  showFixes();
+
+  $("health").textContent = "Romaji service: " + (state.romaji === null ? "none set up" : state.romaji ? "up" : "not answering")
+    + ". Disk: " + gb(state.disk.free) + " free of " + gb(state.disk.total) + ".";
+  const health = $("sources");
+  health.replaceChildren();
+  for (const s of state.sources) {
+    const row = health.insertRow();
+    cell(row, s.label); cell(row, when(s.state?.lastAnswer)); cell(row, when(s.state?.lastFailure));
+    const failing = cell(row, s.state?.failuresInARow ?? 0, "num");
+    if ((s.state?.failuresInARow ?? 0) >= 3) failing.classList.add("error");
+  }
+
+  const days = $("days");
+  days.replaceChildren();
+  if (state.days.length === 0) empty(days, 8, "Nothing counted yet.");
+  for (const { date, day } of state.days.slice(0, 14)) {
+    const row = days.insertRow();
+    cell(row, date);
+    for (const n of [day.asked, day.served.fix ?? 0, day.served.saved ?? 0, day.served.fetched ?? 0, day.missing, day.failed]) cell(row, n, "num");
+    cell(row, Object.entries(day.wins).sort((a, b) => b[1] - a[1]).map(([id, n]) => sourceName(id) + " " + n).join(", "));
+  }
+}
+
+function showFixes() {
+  const body = $("fixes");
+  body.replaceChildren();
+  const search = $("fsearch").value.trim().toLowerCase();
+  const shown = fixes.filter(f => !search || f.songs.some(s => (s.title + " " + s.artist).toLowerCase().includes(search)));
+  if (shown.length === 0) empty(body, 4, fixes.length ? "No fix matches." : "No fixes.");
+  for (const f of shown) {
+    const row = body.insertRow();
+    const songs = cell(row, "");
+    f.songs.forEach((s, i) => songs.append(...(i ? [document.createElement("br")] : []), s.title + " - " + s.artist + " (" + length(s.duration) + ")"));
+    cell(row, f.source ? "Always " + sourceName(f.source) : f.lines + " lines");
+    cell(row, f.source ? "" : f.words ? "Word by word" : "By line");
     const td = cell(row, "", "actions");
+    button(td, "Edit…", () => editFix(f.songs[0]));
     button(td, "Remove", () => {
-      if (confirm("Remove the fix for " + f.title + "? The sources' lyrics come back.")) act("unfix", f, "Removed the fix for " + f.title + ".");
+      if (confirm("Remove the fix for " + f.songs.map(s => s.title).join(", ") + "? The sources' lyrics come back.")) {
+        act("unfix", f.songs.map(songOf), "Removed the fix for " + f.songs[0].title + ".");
+      }
     });
   }
 }
 
-// The songs the fix being written goes to.
+// Looking up a song: what the server holds for it and what each source answers now.
+let looked = null;
+
+async function lookUp(song) {
+  $("ltitle").value = song.title; $("lartist").value = song.artist; $("lduration").value = song.duration || "";
+  const out = $("lookres");
+  out.replaceChildren();
+  say("Asking every source about " + song.title + "…");
+  try {
+    const r = await api("lookup", song);
+    looked = song;
+    const facts = document.createElement("p");
+    facts.textContent = (r.fix ? "Fixed: " + (r.fix.source ? "always " + sourceName(r.fix.source) : "lyrics by hand") + ". " : "Not fixed. ")
+      + (r.savedAt ? "Saved on the server " + when(r.savedAt) + "." : "Not saved on the server.")
+      + (r.picked ? " The sources' pick now: " + sourceName(r.picked) + "." : " No source has synced lyrics.");
+    const table = document.createElement("table");
+    table.innerHTML = "<thead><tr><th>Source</th><th>Answer</th><th>Timing</th><th></th></tr></thead>";
+    const body = table.createTBody();
+    for (const s of r.sources) {
+      const row = body.insertRow();
+      cell(row, s.label + (s.id === r.picked ? " (picked)" : ""));
+      cell(row, !s.reached ? "Did not answer" : s.lines ? s.lines + " lines" : "No synced lyrics", s.reached ? "" : "error");
+      cell(row, s.lines ? (s.words ? "Word by word" : "By line") : "");
+      const td = cell(row, "", "actions");
+      if (s.lines) {
+        button(td, "Preview", () => previewText(s.label, s.lrc));
+        button(td, "Start a fix from this", () => openFixer([song], s.lrc));
+        button(td, "Always use this", () => {
+          if (confirm(song.title + " will always get " + s.label + "'s lyrics.")) act("fix", { songs: [song], source: s.id }, song.title + " now always gets " + s.label + "'s lyrics.");
+        });
+      }
+    }
+    const actions = document.createElement("p");
+    button(actions, "Preview the server's answer", () => previewServer(song));
+    button(actions, "Fix…", () => openFixer([song]));
+    button(actions, "Forget saved", () => act("forget", song, "Forgot every saved copy of " + song.title + "."));
+    out.append(facts, table, actions);
+    say("");
+  } catch (e) { say(e.message, true); }
+}
+
+$("lookform").addEventListener("submit", async event => {
+  event.preventDefault();
+  try {
+    const link = $("llink").value.trim();
+    const song = link ? await api("spotify?url=" + encodeURIComponent(link))
+      : { title: $("ltitle").value.trim(), artist: $("lartist").value.trim(), duration: Number($("lduration").value || 0) };
+    if (!song.title || !song.artist) { say("Give a Spotify link, or a title and an artist.", true); return; }
+    $("llink").value = "";
+    await lookUp(song);
+  } catch (e) { say(e.message, true); }
+});
+
+// The preview plays lines as the widget times them: the line sung, its words lit as they start, and the next line.
+let preview = { lines: [], playing: false, from: 0, started: 0 };
+
+function openPreview(title, lines) {
+  preview = { lines, playing: false, from: 0, started: 0 };
+  $("ptitle").textContent = title;
+  $("pseek").max = lines.length ? Math.ceil(lines[lines.length - 1].time + 5) : 0;
+  $("pseek").value = 0;
+  $("pplay").textContent = "Play";
+  draw(0);
+  $("previewer").showModal();
+}
+
+const cjk = /[぀-ヿ㐀-鿿가-힯]/;
+
+function draw(t) {
+  $("pclock").textContent = Math.floor(t / 60) + ":" + (t % 60).toFixed(1).padStart(4, "0");
+  const i = preview.lines.findLastIndex(l => l.time <= t);
+  const line = preview.lines[i]?.text, next = preview.lines[i + 1]?.text;
+  const shown = $("pline");
+  shown.replaceChildren();
+  if (line?.words?.length) {
+    line.words.forEach((w, n) => {
+      if (n && !(cjk.test(line.words[n - 1].text.slice(-1)) && cjk.test(w.text[0]))) shown.append(" ");
+      const span = document.createElement("span");
+      span.textContent = w.text;
+      if (w.start <= t) span.className = "sung";
+      shown.append(span);
+    });
+  } else shown.textContent = line ? line.main || "♪" : "";
+  if (line?.adLib) shown.append(" (" + line.adLib + ")");
+  $("preading").textContent = line?.reading ?? "";
+  $("pnext").textContent = next ? next.main || "♪" : "";
+}
+
+function frame() {
+  if (!preview.playing || !$("previewer").open) return;
+  const t = preview.from + (performance.now() - preview.started) / 1000;
+  $("pseek").value = t;
+  draw(t);
+  if (t >= Number($("pseek").max)) { preview.playing = false; $("pplay").textContent = "Play"; return; }
+  requestAnimationFrame(frame);
+}
+
+$("pplay").addEventListener("click", () => {
+  preview.playing = !preview.playing;
+  preview.from = Number($("pseek").value);
+  preview.started = performance.now();
+  $("pplay").textContent = preview.playing ? "Pause" : "Play";
+  frame();
+});
+$("pseek").addEventListener("input", () => {
+  preview.from = Number($("pseek").value);
+  preview.started = performance.now();
+  draw(preview.from);
+});
+$("pclose").addEventListener("click", () => { preview.playing = false; $("previewer").close(); });
+$("previewer").addEventListener("close", () => { preview.playing = false; });
+
+async function previewText(title, lyrics) {
+  try { openPreview(title, await api("check", { lyrics, seconds: 0 })); }
+  catch (e) { say(e.message, true); }
+}
+
+// What a play gets now, readings included; asking may fetch and save the song, as a play would.
+async function previewServer(song) {
+  try {
+    const response = await fetch("/v1/lyrics?" + new URLSearchParams({ title: song.title, artist: song.artist, duration: song.duration || 0 }));
+    if (response.status === 404) { say("The server has no synced lyrics for " + song.title + ".", true); return; }
+    if (!response.ok) { say("The server answered " + response.status + ".", true); return; }
+    openPreview("Server's answer: " + song.title, await response.json());
+  } catch (e) { say(e.message, true); }
+}
+
+// The songs the fix being written goes to, and, when editing, those it had: one taken out of the list loses its fix.
 let songs = [];
+let editing = [];
+const sameSong = (a, b) => a.title === b.title && a.artist === b.artist && Math.abs(a.duration - b.duration) <= 3;
 
 function showSongs() {
   const body = $("fsongs");
@@ -203,16 +440,71 @@ function showSongs() {
 }
 
 function addSong(song) {
-  if (!songs.some(s => s.title === song.title && s.artist === song.artist && Math.abs(s.duration - song.duration) <= 3)) songs.push(song);
+  if (!songs.some(s => sameSong(s, song))) songs.push(song);
   showSongs();
 }
 
-function openFixer(song) {
-  songs = song ? [{ title: song.title, artist: song.artist, duration: song.duration ?? 0 }] : [];
-  for (const id of ["ftitle", "fartist", "fduration", "flinks", "flyrics", "ffile"]) $(id).value = "";
+function showSourceChoice() {
+  $("ftext").hidden = $("fsource").value !== "";
+  check();
+}
+
+function openFixer(list, lyrics = "", fixed = [], source = "") {
+  songs = list.map(songOf);
+  editing = fixed;
+  for (const id of ["ftitle", "fartist", "fduration", "flinks", "ffile", "fshift"]) $(id).value = "";
+  $("flyrics").value = lyrics;
+  $("fsource").replaceChildren(new Option("The lyrics below", ""), ...sources.map(s => new Option(s.label, s.id)));
+  $("fsource").value = source ?? "";
+  $("fixtitle").textContent = fixed.length ? "Edit fix" : "Fix lyrics";
+  $("fixer").querySelector(".status").textContent = "";
   showSongs();
+  showSourceChoice();
   $("fixer").showModal();
 }
+
+async function editFix(song) {
+  try {
+    const fix = await api("lyrics", songOf(song));
+    const fixed = fix.songs.map(songOf);
+    openFixer(fixed, fix.lyrics, fixed, fix.source);
+  } catch (e) { say(e.message, true); }
+}
+
+// The lyrics checked as they are typed, so a file that does not read shows before saving.
+let checking = 0;
+async function check() {
+  const mine = ++checking, out = $("fcheck");
+  const lyrics = $("flyrics").value;
+  if ($("fsource").value || !lyrics.trim()) { out.textContent = ""; return; }
+  try {
+    const lines = await api("check", { lyrics, seconds: 0 });
+    if (mine !== checking) return;
+    out.className = "soft";
+    out.textContent = lines.length + " lines, " + (lines.some(l => l.text.words) ? "word by word" : "by line")
+      + ", from " + length(lines[0].time) + " to " + length(lines[lines.length - 1].time) + ".";
+  } catch (e) {
+    if (mine !== checking) return;
+    out.className = "error";
+    out.textContent = e.message;
+  }
+}
+
+let checkTimer = 0;
+$("flyrics").addEventListener("input", () => { clearTimeout(checkTimer); checkTimer = setTimeout(check, 400); });
+$("fsource").addEventListener("change", showSourceChoice);
+
+$("fshiftgo").addEventListener("click", async () => {
+  const seconds = Number($("fshift").value);
+  if (!seconds) { say("Give the seconds to shift by: negative is earlier.", true); return; }
+  try {
+    $("flyrics").value = (await api("shift", { lyrics: $("flyrics").value, seconds })).lyrics;
+    say("Shifted every time by " + seconds + " s.");
+    check();
+  } catch (e) { say(e.message, true); }
+});
+
+$("fpreview").addEventListener("click", () => previewText("Preview", $("flyrics").value));
 
 $("faddlinks").addEventListener("click", async () => {
   const links = $("flinks").value.split(/\s+/).filter(Boolean);
@@ -234,21 +526,28 @@ $("faddsong").addEventListener("click", () => {
 
 $("ffile").addEventListener("change", async () => {
   const file = $("ffile").files[0];
-  if (file) $("flyrics").value = await file.text();
+  if (file) { $("flyrics").value = await file.text(); check(); }
 });
 
 $("fixform").addEventListener("submit", async event => {
   event.preventDefault();
+  const source = $("fsource").value;
   if (songs.length === 0) { say("Add at least one song.", true); return; }
+  if (!source && !$("flyrics").value.trim()) { say("Paste lyrics, upload a file, or pick a source.", true); return; }
   try {
-    await api("fix", { songs, lyrics: $("flyrics").value });
+    const replaces = editing.filter(o => !songs.some(s => sameSong(s, o)));
+    await api("fix", { songs, lyrics: source ? "" : $("flyrics").value, source, replaces });
     $("fixer").close();
     say("Saved the fix for " + songs.map(s => s.title).join(", ") + ".");
     await load();
   } catch (e) { say(e.message, true); }
 });
 $("fixcancel").addEventListener("click", () => $("fixer").close());
-$("newfix").addEventListener("click", () => openFixer(null));
+$("newfix").addEventListener("click", () => openFixer([]));
+$("fsearch").addEventListener("input", showFixes);
+$("undo").addEventListener("click", () => {
+  if (confirm("Undo the last change to the fixes? Undoing again brings it back.")) act("undo", {}, "Undid the last change to the fixes.");
+});
 $("refresh").addEventListener("click", () => load().then(() => say("Refreshed."), e => say(e.message, true)));
 $("signout").addEventListener("click", signOut);
 

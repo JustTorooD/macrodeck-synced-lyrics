@@ -44,6 +44,17 @@ public sealed class Checks
         var shortBreaks = Lyrics.Parse("[00:01.00]first line\n[00:05.40]\n[00:05.00]one <00:06.00>two <00:07.00>three\n[00:09.00]\n[00:09.50]after\n[00:12.00]\n[00:20.00]end");
         Eq(string.Join("|", shortBreaks.Select(b => FormattableString.Invariant($"{b.Time}:{b.Text.Main}"))), $"1:first line|5:one two three|9.5:after|12:{Lyrics.Instrumental}|20:end");
 
+        // Animation modes: anything unknown is Smooth; Light keeps a frame the same until the next word lights up.
+        Eq(Animations.Read(null), Animations.Smooth);
+        Eq(Animations.Read("fast"), Animations.Smooth);
+        Eq(Animations.Read(Animations.Light), Animations.Light);
+        var timedLine = new LyricText("red blue green", "", [new(1, 2, "red"), new(2, 3, "blue"), new(3, 4, "green")]);
+        var sliding = new LyricsFrame(LyricText.Empty, LyricText.Empty, timedLine, LyricText.Empty, 0.4, Clock: 2.1);
+        Eq(sliding.Still(), sliding with { Progress = 1, Clock = 2 });
+        Eq((sliding with { Clock = 2.9 }).Still(), sliding.Still());
+        Eq((sliding with { Clock = 0.5 }).Still().Clock, 0.0);
+        Eq((sliding with { Clock = -1 }).Still().Clock, -1.0);
+
         // Lines from a source that already split them (lrcmux).
         var fl = Lyrics.FromLines([Line(12.5, "b (yo)"), Line(3.0, "a"), Line(20, "")]);
         Eq(fl.Count, 3);
@@ -389,6 +400,41 @@ public sealed class Checks
         Eq((await cache.ReadAsync(song with { Title = "Song 1" }, "auto", now, default))?.Count, wl.Count);
         Eq(await cache.ReadAsync(song with { Title = "Song 2" }, "auto", now, default), null);
 
+        // An engine stopped in the middle of loading a song loads it when it starts again, instead of showing "Loading
+        // lyrics" until the next song.
+        {
+            var held = new MemoryStorage();
+            var playing = new Track("Held", "Artist", "", TimeSpan.FromSeconds(100));
+            await new LyricsCache(held).WriteAsync(playing, "auto", Lyrics.Parse("[00:01.00]held line"), DateTimeOffset.Now, default);
+            var release = new TaskCompletionSource();
+            held.Hold = release.Task;
+            using var sources = new LyricsSources(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance) { Cache = new LyricsCache(held) };
+            using var engine = new LyricsEngine(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+                new FakePlayback(new Playback(playing, TimeSpan.FromSeconds(2), true)), sources, "auto");
+            engine.AddViewer();
+            await Until(() => engine.Frame.Peek().Current.Main == "Loading lyrics");
+            engine.RemoveViewer();
+            await Task.Delay(200);
+            held.Hold = null;
+            release.SetResult();
+            engine.AddViewer();
+            await Until(() => engine.Frame.Peek().Current.Main == "held line");
+            engine.RemoveViewer();
+
+            static async Task Until(Func<bool> condition)
+            {
+                for (var waited = 0; !condition(); waited += 20)
+                {
+                    if (waited > 5000)
+                    {
+                        throw new InvalidOperationException("the engine did not get there in 5 s");
+                    }
+
+                    await Task.Delay(20);
+                }
+            }
+        }
+
         // What the widget sends must pass Macro Deck's own message checks: at most 32 levels deep, and each update well under
         // the 64 KB limit ("session.ping" is any type the reader knows; it checks every message alike). A new line of sixteen long words (Lyrics.MaxWordsByWord) with eight ad-lib words (Lyrics.MaxAdLibWordsByWord), in a picked font and colour, is the largest.
         {
@@ -485,11 +531,33 @@ public sealed class Checks
                 // Two fixes for one song, their lengths a second apart: the newer one is served.
                 File.WriteAllText(Path.Combine(data, "overrides.json"), """[{"title":"Song","artist":"Artist","duration":100.4,"lyrics":"[00:01.00]older"},{"title":"Song","artist":"Artist","duration":101.2,"lyrics":"[00:01.00]newer"}]""");
                 Eq((await server.GetAsync(played, LyricsChoices.Auto, CancellationToken.None)).Lines[0].Text.Main, "newer");
+                // A fix that names a source asks for that source's pick, whatever the widget chose.
+                string? pinnedChoice = null;
+                var pinned = new LyricsServer.LyricsStore(data, (_, choice, _) =>
+                {
+                    pinnedChoice = choice;
+                    return Task.FromResult((Lyrics.Parse("[00:01.00]pinned"), true));
+                }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+                File.WriteAllText(Path.Combine(data, "overrides.json"), """[{"title":"Pinned","artist":"Artist","duration":0,"lyrics":"","source":"deezer"}]""");
+                Eq((await pinned.GetAsync(new Track("Pinned", "Artist", "", TimeSpan.FromSeconds(100)), LyricsChoices.Auto, CancellationToken.None)).Lines[0].Text.Main, "pinned");
+                Eq(pinnedChoice, "deezer");
             }
             finally
             {
                 Directory.Delete(data, recursive: true);
             }
+        }
+
+        // The admin page's shift moves every LRC and TTML time, none before 0; its LRC of a source's lines reads back the same.
+        {
+            Eq(LyricsServer.FixText.Shift("[00:01.00]a <00:01.50>b\n[01:59.99]c", 0.5), "[00:01.50]a <00:02.00>b\n[02:00.49]c");
+            Eq(LyricsServer.FixText.Shift("[00:00.20]a", -1), "[00:00.00]a");
+            Eq(LyricsServer.FixText.Shift("<p begin=\"00:01.000\" end=\"2s\">", 1), "<p begin=\"2.000s\" end=\"3.000s\">");
+            var exported = Lyrics.Parse("[00:01.00]<00:01.00>one <00:01.50>two\n[00:03.00]three (yeah)");
+            var again = Lyrics.Parse(LyricsServer.FixText.ToLrc(exported));
+            Eq(again[0].Text.Words?.Count, 2);
+            Eq(again[0].Text.Words?[1].Start, 1.5);
+            Eq(again[1].Text, exported[1].Text);
         }
 
         // The variables follow one engine: a second widget's engine waits until the first one stops.
@@ -555,6 +623,16 @@ public class FakeVariables : System.Reflection.DispatchProxy
     }
 }
 
+// A song source that always plays the same song.
+sealed class FakePlayback(Playback playback) : IPlaybackSource
+{
+    public string? Problem => null;
+
+    public Track? Next => null;
+
+    public Task<Playback?> ReadAsync(CancellationToken token) => Task.FromResult<Playback?>(playback);
+}
+
 // Plugin storage kept in memory, for the saved-lyrics checks.
 sealed class MemoryStorage : MacroDeck.Sdk.Storage.IIntegrationStorage
 {
@@ -562,10 +640,20 @@ sealed class MemoryStorage : MacroDeck.Sdk.Storage.IIntegrationStorage
 
     public int Count => _items.Count;
 
-    public Task<MacroDeck.Sdk.Storage.IntegrationStorageReadResult> ReadAsync(string key, Func<string, bool>? isValid, CancellationToken cancellationToken) =>
-        Task.FromResult(_items.TryGetValue(key, out var content)
+    // Reads wait for this while set, to stop an engine in the middle of a load.
+    public Task? Hold { get; set; }
+
+    public async Task<MacroDeck.Sdk.Storage.IntegrationStorageReadResult> ReadAsync(string key, Func<string, bool>? isValid, CancellationToken cancellationToken)
+    {
+        if (Hold is { } hold)
+        {
+            await hold.WaitAsync(cancellationToken);
+        }
+
+        return _items.TryGetValue(key, out var content)
             ? isValid?.Invoke(content) != false ? MacroDeck.Sdk.Storage.IntegrationStorageReadResult.Found(content) : MacroDeck.Sdk.Storage.IntegrationStorageReadResult.Unreadable
-            : MacroDeck.Sdk.Storage.IntegrationStorageReadResult.Missing);
+            : MacroDeck.Sdk.Storage.IntegrationStorageReadResult.Missing;
+    }
 
     public Task WriteAsync(string key, string content, CancellationToken cancellationToken)
     {

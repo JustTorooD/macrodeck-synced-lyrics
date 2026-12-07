@@ -61,6 +61,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string TextColorKey = "textColor";
     private const string DelayKey = "lyricsDelay";
     private const string RomanizeKey = "romanize";
+    private const string AnimationKey = "animation";
 
     // Macro Deck's own key: it runs the actions stored there when the tile is pressed, as for a button.
     private const string FlowsKey = "flows";
@@ -125,7 +126,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                       "backgroundColor":{"type":"string"},"border":{"type":"object"},
                       "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},
                       "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},
-                      "lyricsDelay":{"type":"number"},"romanize":{"type":"boolean"},"flows":{"type":"array"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
+                      "lyricsDelay":{"type":"number"},"romanize":{"type":"boolean"},"animation":{"type":"string"},"flows":{"type":"array"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
                     """,
                 HasConfiguration: true)
             {
@@ -239,10 +240,11 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var choice = LyricsChoices.Read(ReadString(data, LyricsSourceKey));
         var delay = ReadDelay(data);
         var romanize = ReadBool(data, RomanizeKey, false);
+        var animation = Animations.Read(ReadString(data, AnimationKey));
         lock (_enginesGate)
         {
             // The delay is part of the key: widgets set to different delays cannot share one timing.
-            var key = FormattableString.Invariant($"{song}|{choice}|{delay}|{romanize}");
+            var key = FormattableString.Invariant($"{song}|{choice}|{delay}|{romanize}|{animation}");
 
             // Every delay tried makes an engine; ones no widget uses any more would pile up until Macro Deck closes.
             foreach (var (oldKey, old) in _engines.Where(e => e.Key != key && e.Value != _lastEngine && e.Value.Idle).ToList())
@@ -258,7 +260,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             if (!_engines.TryGetValue(key, out var engine))
             {
                 IPlaybackSource source = song == SongSources.Spotify ? _spotify : _windows;
-                _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables, romanize);
+                _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables, romanize, animation);
             }
 
             // A changed setting can land on another engine; it picks up the song the widget was showing.
@@ -284,6 +286,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var textColor = new UiState<string>(ReadString(data, TextColorKey) ?? "");
         var delay = new UiState<double>(ReadDelay(data));
         var romanize = new UiState<bool>(ReadBool(data, RomanizeKey, false));
+        var animation = new UiState<string>(Animations.Read(ReadString(data, AnimationKey)));
         var flows = new UiState<JsonElement>(data.ValueKind == JsonValueKind.Object && data.TryGetProperty(FlowsKey, out var stored)
             ? stored.Clone()
             : JsonDocument.Parse("[]").RootElement.Clone());
@@ -454,6 +457,19 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                             new UiProse { Key = "savedStatus", Text = UiText.From(() => saved.Value) },
                         ],
                     },
+                    new UiChoiceInput
+                    {
+                        Key = AnimationKey,
+                        Label = "Animation",
+                        Description = "Lighter modes send fewer updates, for when a game or other heavy app makes the lyrics lag.",
+                        Options = UiValue.Of<IReadOnlyList<UiOption>>(
+                        [
+                            UiOption.Of(Animations.Smooth, LocalizedText.FromLiteral("Smooth")),
+                            UiOption.Of(Animations.Balanced, LocalizedText.FromLiteral("Balanced: half the updates")),
+                            UiOption.Of(Animations.Light, LocalizedText.FromLiteral("Light: no sliding or growing")),
+                        ]),
+                        Binding = Bind.To(animation),
+                    },
                     // A plugin cannot read the device's own reduced-motion setting, so the widget offers its own.
                     new UiBooleanInput
                     {
@@ -566,7 +582,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             picked ?? colours?.Primary,
             colours?.Secondary ?? (picked is null ? null : picked[..7] + "b3"),
             Shadow: background is { Length: > 0 } && colours is null,
-            Still: ReadBool(data, ReduceMotionKey, false),
+            Still: ReadBool(data, ReduceMotionKey, false) || Animations.Read(ReadString(data, AnimationKey)) == Animations.Light,
             ByWord: ReadBool(data, WordSyncKey, true),
             Font: appearance.FontFaceId is { Length: > 0 } font ? font : null,
             Scale: ScaleFor(appearance.FontSize),

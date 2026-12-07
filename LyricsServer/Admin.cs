@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
@@ -18,13 +19,16 @@ public sealed class Reports(string path)
     private const long MaxBytes = 1_000_000;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
+    /// <summary>Whether new reports are turned away until some are dismissed.</summary>
+    public bool Full => File.Exists(path) && new FileInfo(path).Length > MaxBytes;
+
     /// <summary>False when the file is full.</summary>
     public async Task<bool> AddAsync(Report report)
     {
         await _gate.WaitAsync();
         try
         {
-            if (File.Exists(path) && new FileInfo(path).Length > MaxBytes)
+            if (Full)
             {
                 return false;
             }
@@ -91,8 +95,116 @@ public sealed class Reports(string path)
 }
 
 /// <summary>
-/// The owner's page at /admin: reported songs, the fixes in overrides.json, and the saved songs. Its API answers only
-/// with the token from the ADMIN_TOKEN setting; without that setting there is no admin page at all.
+/// Counts for the admin page: answers a day for the last 30 days, kept in stats.json, and when each source last
+/// answered since the server started.
+/// </summary>
+public sealed class Stats
+{
+    private const int Days = 30;
+    private readonly string _path;
+    private readonly Lock _gate = new();
+    private readonly SortedDictionary<string, Day> _days;
+    private readonly ConcurrentDictionary<string, SourceState> _sources = new();
+
+    public Stats(string path)
+    {
+        _path = path;
+        try
+        {
+            _days = File.Exists(path) ? JsonSerializer.Deserialize<SortedDictionary<string, Day>>(File.ReadAllText(path), JsonSerializerOptions.Web) ?? [] : [];
+        }
+        // Counts are not worth stopping the server for: a broken file starts them over.
+        catch (Exception ex) when (ex is JsonException or IOException)
+        {
+            _days = [];
+        }
+    }
+
+    /// <summary>One day's answers. Served: "fix", "saved" or "fetched"; Wins: the source each fetch picked.</summary>
+    public sealed class Day
+    {
+        public long Asked { get; set; }
+        public long Missing { get; set; }
+        public long Failed { get; set; }
+        public Dictionary<string, long> Served { get; set; } = [];
+        public Dictionary<string, long> Wins { get; set; } = [];
+    }
+
+    public sealed record SourceState(DateTimeOffset? LastAnswer, DateTimeOffset? LastFailure, int FailuresInARow);
+
+    public void Count(Action<Day> change)
+    {
+        lock (_gate)
+        {
+            var key = DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (!_days.TryGetValue(key, out var day))
+            {
+                _days[key] = day = new Day();
+                while (_days.Count > Days)
+                {
+                    _days.Remove(_days.Keys.First());
+                }
+            }
+
+            change(day);
+        }
+    }
+
+    public static void Add(Dictionary<string, long> counts, string key) => counts[key] = counts.GetValueOrDefault(key) + 1;
+
+    public void Source(string source, bool reached) =>
+        _sources.AddOrUpdate(
+            source,
+            _ => reached ? new(DateTimeOffset.UtcNow, null, 0) : new(null, DateTimeOffset.UtcNow, 1),
+            (_, old) => reached ? old with { LastAnswer = DateTimeOffset.UtcNow, FailuresInARow = 0 } : old with { LastFailure = DateTimeOffset.UtcNow, FailuresInARow = old.FailuresInARow + 1 });
+
+    public IReadOnlyDictionary<string, SourceState> Sources => _sources;
+
+    /// <summary>The days, newest first, as JSON for the page.</summary>
+    public JsonElement Read()
+    {
+        lock (_gate)
+        {
+            return JsonSerializer.SerializeToElement(_days.Reverse().Select(d => new { date = d.Key, day = d.Value }), JsonSerializerOptions.Web);
+        }
+    }
+
+    public void Save()
+    {
+        string json;
+        lock (_gate)
+        {
+            json = JsonSerializer.Serialize(_days, JsonSerializerOptions.Web);
+        }
+
+        var temporary = _path + ".tmp";
+        File.WriteAllText(temporary, json);
+        File.Move(temporary, _path, overwrite: true);
+    }
+
+    /// <summary>Saves every five minutes; at most that much is lost when the server stops without warning.</summary>
+    public async Task SaveForeverAsync(ILogger logger, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            await Task.Delay(TimeSpan.FromMinutes(5), token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            // A full disk now and then must not end the saving for good.
+            try
+            {
+                Save();
+            }
+            catch (IOException ex)
+            {
+                logger.LogWarning("The daily counts could not be saved: {Error}", ex.Message);
+            }
+        }
+    }
+}
+
+/// <summary>
+/// The owner's page at /admin: reported songs, the fixes in overrides.json, the saved songs, a look at any song, and
+/// how the server is doing. Its API answers only with the token from the ADMIN_TOKEN setting; without that setting
+/// there is no admin page at all.
 /// </summary>
 public static partial class Admin
 {
@@ -108,9 +220,14 @@ public static partial class Admin
         DefaultRequestHeaders = { { "User-Agent", "SyncedLyricsServer/1.2 (+https://lyrics.solotoro.dev)" } },
     };
 
+    private static readonly HttpClient Probe = new() { Timeout = TimeSpan.FromSeconds(3) };
+
     public sealed record SongRequest(string Title, string Artist, double? Duration, string? Choice);
 
-    public sealed record FixRequest(IReadOnlyList<SongRequest> Songs, string Lyrics);
+    /// <param name="Replaces">Songs whose fix goes in the same change: those taken out of a fix being edited.</param>
+    public sealed record FixRequest(IReadOnlyList<SongRequest> Songs, string? Lyrics, string? Source, IReadOnlyList<SongRequest>? Replaces);
+
+    public sealed record TextRequest(string Lyrics, double Seconds);
 
     // A track's id from its link or URI; only that id is ever fetched, so no other address can be asked for.
     [GeneratedRegex(@"(?:open\.spotify\.com/(?:intl-[a-z-]+/)?track/|spotify:track:)([A-Za-z0-9]{22})")]
@@ -119,11 +236,14 @@ public static partial class Admin
     [GeneratedRegex(@"<meta (?:name|property)=""([^""]+)"" content=""([^""]*)""")]
     private static partial Regex Meta();
 
-    public static void MapAdmin(this WebApplication app, string token, string data, Reports reports, LyricsStore store)
+    /// <param name="romaji">The romaji service, to tell whether it is up; null when there is none.</param>
+    public static void MapAdmin(this WebApplication app, string token, string data, Reports reports, LyricsStore store, LyricsSources sources, Stats stats, Uri? romaji)
     {
         var page = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "admin.html"));
         var expected = Encoding.UTF8.GetBytes("Bearer " + token);
         var overrides = Path.Combine(data, "overrides.json");
+        // The fixes as they were before the last change, so one change can be undone.
+        var backup = overrides + ".bak";
         var fixing = new SemaphoreSlim(1, 1);
 
         // The page holds no data: it asks the API below with the token typed into it.
@@ -143,29 +263,69 @@ public static partial class Admin
 
         api.MapGet("/state", async () =>
         {
-            var reported = (await reports.ReadAsync())
-                .GroupBy(r => (r.Title, r.Artist, Seconds: Math.Round(r.Duration ?? 0)))
+            // One row for what Dismiss removes together: the first report's song, as Reports.Same matches it.
+            var groups = new List<List<Report>>();
+            foreach (var report in await reports.ReadAsync())
+            {
+                if (groups.Find(g => Reports.Same(g[0], report.Title, report.Artist, report.Duration)) is { } group)
+                {
+                    group.Add(report);
+                }
+                else
+                {
+                    groups.Add([report]);
+                }
+            }
+
+            var reported = groups
                 .Select(g => new
                 {
-                    title = g.Key.Title,
-                    artist = g.Key.Artist,
-                    duration = g.Last().Duration,
-                    choice = g.Last().Choice,
-                    count = g.Count(),
+                    title = g[0].Title,
+                    artist = g[0].Artist,
+                    duration = g[0].Duration,
+                    choice = g[^1].Choice,
+                    count = g.Count,
                     last = g.Max(r => r.At),
                 })
                 .OrderByDescending(r => r.last);
-            var fixes = ReadFixes(overrides).Select(f => Parsed(f) is { } lines
-                ? new { f.Title, f.Artist, f.Duration, lines = lines.Count, words = lines.Any(l => l.Text.Words is not null) }
-                : new { f.Title, f.Artist, f.Duration, lines = 0, words = false });
+            // Songs that share one lyrics file are one fix, as they were saved together.
+            var fixes = ReadFixes(overrides).GroupBy(f => (f.Lyrics, Source: f.Source ?? "")).Select(g =>
+            {
+                IReadOnlyList<LyricLine> lines = g.Key.Source.Length > 0 ? [] : Parsed(g.First()) ?? [];
+                return new
+                {
+                    songs = g.Select(f => new { f.Title, f.Artist, f.Duration }),
+                    source = g.Key.Source,
+                    lines = lines.Count,
+                    words = lines.Any(l => l.Text.Words is not null),
+                };
+            });
             var (songs, bytes) = store.Saved();
-            return Results.Ok(new { reports = reported, fixes, saved = new { songs, bytes } });
+            var drive = new DriveInfo(Path.GetFullPath(data));
+            return Results.Ok(new
+            {
+                reports = reported,
+                reportsFull = reports.Full,
+                fixes,
+                canUndo = File.Exists(backup),
+                saved = new { songs, bytes },
+                disk = new { free = drive.AvailableFreeSpace, total = drive.TotalSize },
+                sources = LyricsChoices.All.Where(c => c.Id != LyricsChoices.Auto).Select(c => new { c.Id, c.Label, state = stats.Sources.GetValueOrDefault(c.Id) }),
+                romaji = romaji is null ? (bool?)null : await RomajiUpAsync(romaji),
+                days = stats.Read(),
+            });
         });
 
-        // The server's saved lyrics for the song go, so its next play asks the sources again.
+        // The server's saved lyrics for the song go, so its next play asks the sources again; without a choice, those
+        // of every choice.
         api.MapPost("/forget", (SongRequest song) =>
         {
-            store.Forget(new Track(song.Title, song.Artist, "", TimeSpan.FromSeconds(song.Duration ?? 0)), LyricsChoices.Read(song.Choice));
+            var track = new Track(song.Title, song.Artist, "", TimeSpan.FromSeconds(song.Duration ?? 0));
+            foreach (var choice in song.Choice is null ? LyricsChoices.All.Select(c => c.Id) : [LyricsChoices.Read(song.Choice)])
+            {
+                store.Forget(track, choice);
+            }
+
             return Results.NoContent();
         });
 
@@ -199,24 +359,75 @@ public static partial class Admin
             }
         });
 
-        // One lyrics file for each song given; a fix replaces any earlier one for its song, and the song's reports are
-        // dismissed, since they are dealt with.
+        // What the server knows of a song, and what each source answers for it now: the page's look at any song.
+        // shortcut: the pick here leaves out what only a real fetch does (the original of a remix, names in their
+        // original script, borrowed ad-libs), so it can differ from the served answer; the page shows both.
+        api.MapPost("/lookup", async (SongRequest song, CancellationToken token) =>
+        {
+            if (!ValidSong(song))
+            {
+                return Results.Text("A song needs a title, an artist and a length of 0 to 7200 seconds.", statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var track = new Track(song.Title, song.Artist, "", TimeSpan.FromSeconds(song.Duration ?? 0));
+            var answers = await Task.WhenAll(LyricsChoices.All.Where(c => c.Id != LyricsChoices.Auto)
+                .Select(async c => (c.Id, c.Label, Answer: await sources.TryFetchAsync(c.Id, track, token))));
+            var picked = Lyrics.Pick([.. answers.Select(a => a.Answer).OfType<LyricsCandidate>()]);
+            var fix = store.Override(track);
+            return Results.Ok(new
+            {
+                fix = fix is null ? null : new { fix.Title, fix.Artist, fix.Duration, fix.Source },
+                savedAt = store.SavedAt(track, LyricsChoices.Read(song.Choice)),
+                picked = picked?.Source,
+                sources = answers.Select(a => new
+                {
+                    a.Id,
+                    a.Label,
+                    reached = a.Answer is not null,
+                    lines = a.Answer?.Lines.Count ?? 0,
+                    words = a.Answer?.Lines.Any(l => l.Text.Words is not null) ?? false,
+                    lrc = a.Answer is { Lines.Count: > 0 } answer ? FixText.ToLrc(answer.Lines) : "",
+                }),
+            });
+        });
+
+        // The lines a fix would give, for the page's check and preview; 400 when they do not read.
+        api.MapPost("/check", (TextRequest text) =>
+            text.Lyrics is { Length: > 0 and <= MaxLyrics } && Parsed(new Fix("", "", 0, text.Lyrics)) is { Count: > 0 } lines
+                ? Results.Ok(lines)
+                : Results.Text("The lyrics must be LRC with timed lines, or TTML with timed paragraphs.", statusCode: StatusCodes.Status400BadRequest));
+
+        api.MapPost("/shift", (TextRequest text) =>
+            text.Lyrics is { Length: > 0 and <= MaxLyrics } && Math.Abs(text.Seconds) <= 600
+                ? Results.Ok(new { lyrics = FixText.Shift(text.Lyrics, text.Seconds) })
+                : Results.Text("Give lyrics and a shift of at most 600 seconds either way.", statusCode: StatusCodes.Status400BadRequest));
+
+        // One lyrics file, or one source, for each song given; a fix replaces any earlier one for its song, and the
+        // song's reports are dismissed, since they are dealt with.
         api.MapPost("/fix", async (FixRequest fix) =>
         {
-            if (fix.Songs is not { Count: > 0 and <= MaxSongs } songs
-                || songs.Any(s => s?.Title is not { Length: > 0 and <= 300 } || s.Artist is not { Length: > 0 and <= 300 } || s.Duration is null or < 0 or > 7200))
+            if (fix.Songs is not { Count: > 0 and <= MaxSongs } songs || !songs.All(ValidSong))
             {
                 return Results.Text($"Give 1 to {MaxSongs} songs, each with a title, an artist and a length of 0 to 7200 seconds.", statusCode: StatusCodes.Status400BadRequest);
             }
 
-            if (fix.Lyrics is not { Length: > 0 and <= MaxLyrics } text || Parsed(new Fix("", "", 0, text)) is not { Count: > 0 })
+            var source = fix.Source is { Length: > 0 } named ? named : null;
+            if (source is not null && (source == LyricsChoices.Auto || LyricsChoices.Read(source) != source))
+            {
+                return Results.Text("That is not one of the sources.", statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            var text = source is null ? fix.Lyrics ?? "" : "";
+            if (source is null && (text is not { Length: > 0 and <= MaxLyrics } || Parsed(new Fix("", "", 0, text)) is not { Count: > 0 }))
             {
                 return Results.Text("The lyrics must be LRC with timed lines, or TTML with timed paragraphs.", statusCode: StatusCodes.Status400BadRequest);
             }
 
+            // One write, so Undo takes back the whole edit.
+            var gone = songs.Concat((fix.Replaces ?? []).Where(ValidSong)).ToList();
             await UpdateFixesAsync(fixes => [
-                .. fixes.Where(f => !songs.Any(s => SameFix(f, s.Title, s.Artist, s.Duration!.Value))),
-                .. songs.Select(s => new Fix(s.Title, s.Artist, s.Duration!.Value, text)),
+                .. fixes.Where(f => !gone.Any(s => SameFix(f, s.Title, s.Artist, s.Duration!.Value))),
+                .. songs.Select(s => new Fix(s.Title, s.Artist, s.Duration!.Value, text, source)),
             ]);
             foreach (var song in songs)
             {
@@ -226,10 +437,48 @@ public static partial class Admin
             return Results.NoContent();
         });
 
-        api.MapPost("/unfix", async (SongRequest song) =>
+        // A fix's lyrics or source, with every song that shares them, so editing it changes them all.
+        api.MapPost("/lyrics", (SongRequest song) =>
+            ReadFixes(overrides) is var fixes && fixes.FirstOrDefault(f => SameFix(f, song.Title, song.Artist, song.Duration ?? 0)) is { } fix
+                ? Results.Ok(new
+                {
+                    lyrics = fix.Lyrics,
+                    source = fix.Source,
+                    songs = fixes.Where(f => f.Lyrics == fix.Lyrics && f.Source == fix.Source).Select(f => new { f.Title, f.Artist, f.Duration }),
+                })
+                : Results.NotFound());
+
+        api.MapPost("/unfix", async (SongRequest[] songs) =>
         {
-            await UpdateFixesAsync(fixes => [.. fixes.Where(f => !SameFix(f, song.Title, song.Artist, song.Duration ?? 0))]);
+            await UpdateFixesAsync(fixes => [.. fixes.Where(f => !songs.Any(s => SameFix(f, s.Title, s.Artist, s.Duration ?? 0)))]);
             return Results.NoContent();
+        });
+
+        // Swaps the fixes with the backup, so undoing twice brings the change back.
+        api.MapPost("/undo", async () =>
+        {
+            await fixing.WaitAsync();
+            try
+            {
+                if (!File.Exists(backup))
+                {
+                    return Results.Text("There is no change to undo.", statusCode: StatusCodes.Status409Conflict);
+                }
+
+                var swap = overrides + ".swap";
+                File.Copy(backup, swap, overwrite: true);
+                if (File.Exists(overrides))
+                {
+                    File.Copy(overrides, backup, overwrite: true);
+                }
+
+                File.Move(swap, overrides, overwrite: true);
+                return Results.NoContent();
+            }
+            finally
+            {
+                fixing.Release();
+            }
         });
 
         async Task UpdateFixesAsync(Func<List<Fix>, List<Fix>> change)
@@ -237,15 +486,38 @@ public static partial class Admin
             await fixing.WaitAsync();
             try
             {
+                var changed = change(ReadFixes(overrides));
+                if (File.Exists(overrides))
+                {
+                    File.Copy(overrides, backup, overwrite: true);
+                }
+
                 // Replaced whole: the store reads the file on every request and must never see half of it.
                 var temporary = overrides + ".tmp";
-                await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(change(ReadFixes(overrides)), new JsonSerializerOptions(JsonSerializerOptions.Web) { WriteIndented = true }));
+                await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(changed, new JsonSerializerOptions(JsonSerializerOptions.Web) { WriteIndented = true }));
                 File.Move(temporary, overrides, overwrite: true);
             }
             finally
             {
                 fixing.Release();
             }
+        }
+    }
+
+    private static bool ValidSong(SongRequest? song) =>
+        song?.Title is { Length: > 0 and <= 300 } && song.Artist is { Length: > 0 and <= 300 } && song.Duration is >= 0 and <= 7200;
+
+    private static async Task<bool> RomajiUpAsync(Uri romaji)
+    {
+        try
+        {
+            using var body = new StringContent("[\"あ\"]", Encoding.UTF8, "application/json");
+            using var response = await Probe.PostAsync(new Uri(romaji, "romaji"), body);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return false;
         }
     }
 

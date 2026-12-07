@@ -22,15 +22,32 @@ var app = builder.Build();
 app.UseRateLimiter();
 
 var data = Environment.GetEnvironmentVariable("LYRICS_DATA") ?? "/data";
-var store = new LyricsStore(data, new LyricsSources(app.Logger) { LookUpOriginalNames = true }.FetchFromSourcesAsync, app.Logger);
+var stats = new Stats(Path.Combine(data, "stats.json"));
+_ = stats.SaveForeverAsync(app.Logger, app.Lifetime.ApplicationStopping);
+app.Lifetime.ApplicationStopping.Register(stats.Save);
+var sources = new LyricsSources(app.Logger)
+{
+    LookUpOriginalNames = true,
+    Answered = stats.Source,
+    Picked = source => stats.Count(day => Stats.Add(day.Wins, source)),
+};
+var store = new LyricsStore(data, sources.FetchFromSourcesAsync, app.Logger, from => stats.Count(day => Stats.Add(day.Served, from)));
 _ = store.PruneForeverAsync(app.Lifetime.ApplicationStopping);
 var pinyin = Pinyin.Load(Path.Combine(AppContext.BaseDirectory, "pinyin.txt"));
 var indic = Indic.Load(Path.Combine(AppContext.BaseDirectory, "indic.txt"));
 // The romaji service next to this server in compose; without one, Japanese gets only the romaji its sources give.
-var romaji = Environment.GetEnvironmentVariable("ROMAJI_URL") is { Length: > 0 } romajiUrl
-    ? Romaji.At(new Uri(romajiUrl), app.Logger)
-    : new Romaji(null);
+var romajiAddress = Environment.GetEnvironmentVariable("ROMAJI_URL") is { Length: > 0 } romajiUrl ? new Uri(romajiUrl) : null;
+var romaji = romajiAddress is null ? new Romaji(null) : Romaji.At(romajiAddress, app.Logger);
 var reports = new Reports(Path.Combine(data, "reports.jsonl"));
+
+// Reports in the owner's Discord messages, set in admin.env like the admin token; never logged.
+DiscordBot? bot = null;
+if (Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN") is { Length: > 0 } botToken
+    && Environment.GetEnvironmentVariable("DISCORD_OWNER_ID") is { } owner && DiscordBot.UserId().IsMatch(owner))
+{
+    bot = new DiscordBot(botToken, owner, reports, store, app.Logger);
+    _ = bot.RunForeverAsync(app.Lifetime.ApplicationStopping);
+}
 
 app.MapGet("/health", () => "ok");
 
@@ -45,6 +62,7 @@ app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? ar
     }
 
     var track = new Track(title!, artist!, "", TimeSpan.FromSeconds(duration ?? 0));
+    stats.Count(day => day.Asked++);
     try
     {
         var (lines, complete) = await store.GetAsync(track, LyricsChoices.Read(choice), token);
@@ -54,11 +72,18 @@ app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? ar
             response.Headers.CacheControl = "no-store";
         }
 
+        if (lines.Count == 0)
+        {
+            stats.Count(day => day.Missing++);
+            return Results.NotFound();
+        }
+
         // Pinyin reads only songs without kana, romaji only songs with them.
-        return lines.Count > 0 ? Results.Ok(await romaji.FillAsync(pinyin.Fill(indic.Fill(lines)), token)) : Results.NotFound();
+        return Results.Ok(await romaji.FillAsync(pinyin.Fill(indic.Fill(lines)), token));
     }
     catch (HttpRequestException)
     {
+        stats.Count(day => day.Failed++);
         return Results.StatusCode(StatusCodes.Status502BadGateway);
     }
 }).RequireRateLimiting("perUser");
@@ -71,19 +96,25 @@ app.MapPost("/v1/report", async (string? title, string? artist, double? duration
         return Results.BadRequest();
     }
 
-    if (!await reports.AddAsync(new Report(DateTimeOffset.UtcNow, title!, artist!, duration, LyricsChoices.Read(choice))))
+    var report = new Report(DateTimeOffset.UtcNow, title!, artist!, duration, LyricsChoices.Read(choice));
+    if (!await reports.AddAsync(report))
     {
         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     app.Logger.LogInformation("Wrong lyrics reported: {Artist} - {Title}", artist, title);
+    if (bot is not null)
+    {
+        _ = bot.NotifyAsync(report);
+    }
+
     return Results.NoContent();
 }).RequireRateLimiting("reports");
 
 // A long random token, or no admin page: a guessable one would let anyone change every user's lyrics.
 if (Environment.GetEnvironmentVariable("ADMIN_TOKEN") is { Length: >= 32 } adminToken)
 {
-    app.MapAdmin(adminToken, data, reports, store);
+    app.MapAdmin(adminToken, data, reports, store, sources, stats, romajiAddress);
 }
 
 app.Run();

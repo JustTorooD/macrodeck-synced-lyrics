@@ -24,6 +24,7 @@ the previous, current and next line, sliding up as the song goes on.
 - **Font, font size and text align** (left, centre or right) come from the same panel.
 - **Lyrics delay** moves the lyrics up to 5 seconds later or earlier, for a player or speaker that lags.
 - **Reduce motion** in the same panel turns off the sliding, zooming, turning and word growth.
+- **Animation** in the same panel sets how much the widget moves. Smooth is the full animation; Balanced sends about half the updates; Light only changes the tile when a line changes or a word lights up, without sliding or growing, for when a game or another heavy app makes the lyrics lag.
 - **Romanization** shows Japanese lines in romaji and Chinese in pinyin, in place of the original, and spells out Korean,
   Hindi, Punjabi and Cyrillic (Russian, Ukrainian, Belarusian, Bulgarian, Serbian, Macedonian, Kyrgyz, told apart by
   the letters only each uses) in Latin letters. Romaji a lyrics source gives (LRCLIB uploads with them in parentheses) is used as it is; otherwise
@@ -120,8 +121,11 @@ docker compose -f LyricsServer/compose.yaml up -d --build
 
 It keeps its saved songs, fixes and reports in the folder mounted at `/data`. Each user may ask for 30 songs a minute
 and send 10 reports an hour. When the environment sets `ADMIN_TOKEN` to a random value of at least 32 characters, the
-owner's page at `/admin` lists reported songs and fixes a song for everyone with LRC or TTML lyrics; without it there
-is no admin page. Its data files keep their own licences, named at the top of each: `pinyin.txt` the Unicode License
+owner's page at `/admin` lists reported songs and fixes a song for everyone with LRC or TTML lyrics, or with one
+source's lyrics; it also shows what each source answers for any song, how the sources are doing, and daily counts.
+Without it there is no admin page. With `DISCORD_BOT_TOKEN` and `DISCORD_OWNER_ID` set too, a Discord bot messages the
+owner each new report, with buttons to dismiss it or forget the saved lyrics; the owner adds the bot to a Discord
+server they are in, or it cannot message them. Its data files keep their own licences, named at the top of each: `pinyin.txt` the Unicode License
 v3, `indic.txt` CC BY-SA 4.0.
 
 ## Build
