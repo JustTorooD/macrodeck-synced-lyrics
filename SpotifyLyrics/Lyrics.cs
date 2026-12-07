@@ -363,7 +363,12 @@ public static partial class Lyrics
     /// </summary>
     public static IReadOnlyList<LyricLine> Parse(string lrc)
     {
-        var stamped = Stamped(lrc).ToList();
+        var all = Stamped(lrc).ToList();
+        // A break under a second only flashes the note between two lines. Some files also stamp a break a moment after
+        // the line written below it, inside that line's words, where it would cut the line short.
+        var stamped = all.Where((l, i) => !(WordStamp().Replace(l.Text, "").Trim().Length == 0
+            && ((i + 1 < all.Count && all[i + 1].Time - l.Time < 1)
+                || (i > 0 && WordStamp().Matches(all[i - 1].Text).Any(m => Clock(m) > l.Time))))).ToList();
         var lines = stamped.Select((l, i) =>
             {
                 var text = WordStamp().Replace(l.Text, "").Trim();
