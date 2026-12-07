@@ -43,6 +43,16 @@ public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricTe
     }
 
     public static LyricsFrame Message(string text) => new(LyricText.Empty, LyricText.Empty, new(text, ""), LyricText.Empty, 1);
+
+    /// <summary>
+    /// The frame with nothing moving: the line already in place, and the clock at the start of the last word lit, so
+    /// the frame changes only when a word lights up.
+    /// </summary>
+    public LyricsFrame Still() => this with
+    {
+        Progress = 1,
+        Clock = Clock < 0 ? Clock : (Current.Words ?? []).Concat(Current.AdLibWords ?? []).Select(w => w.Start).Where(s => s <= Clock).DefaultIfEmpty(0).Max(),
+    };
 }
 
 public static partial class Lyrics
