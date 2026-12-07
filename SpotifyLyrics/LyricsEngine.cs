@@ -4,13 +4,27 @@ using Microsoft.Extensions.Logging;
 namespace SpotifyLyrics;
 
 /// <summary>
+/// How much the widget animates, which is how many updates it sends: Smooth at the full frame rate, Balanced at about
+/// half, Light only when a line changes or a word lights up, with nothing sliding or growing.
+/// </summary>
+public static class Animations
+{
+    public const string Smooth = "smooth";
+    public const string Balanced = "balanced";
+    public const string Light = "light";
+
+    public static string Read(string? id) => id is Balanced or Light ? id : Smooth;
+}
+
+/// <summary>
 /// Follows one song source with one lyrics choice while at least one widget using them is shown, showing the lyrics
 /// <paramref name="delay"/> seconds later than the song's position (earlier when negative).
 /// </summary>
-public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null, bool romanize = false) : IDisposable
+public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null, bool romanize = false, string animation = Animations.Smooth) : IDisposable
 {
-    // Macro Deck accepts 30 updates per second for one widget; this stays just under it.
-    private static readonly TimeSpan SlideTick = TimeSpan.FromMilliseconds(36);
+    // Macro Deck accepts 30 updates per second for one widget; Smooth stays just under it, Balanced at about 15.
+    private readonly TimeSpan _tick = TimeSpan.FromMilliseconds(animation == Animations.Balanced ? 67 : 36);
+    private readonly bool _light = animation == Animations.Light;
     private static readonly TimeSpan IdleTick = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
     private static readonly LyricsFrame NotPlaying = LyricsFrame.Message("") with { Logo = 1 };
@@ -160,7 +174,10 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
         // Keeps the logo where the animation has got to, whatever the lines show.
-        void Show(LyricsFrame frame) => Frame.Value = frame with { Logo = logo };
+        void Show(LyricsFrame frame) => Frame.Value = (_light ? frame.Still() : frame) with { Logo = logo };
+
+        // Light swaps the logo and the lyrics at once instead of fading between them.
+        double StepLogo(bool playing, TimeSpan elapsed) => _light ? (playing ? 0 : 1) : LyricsFrame.StepLogo(logo, playing, elapsed);
 
         while (true)
         {
@@ -176,7 +193,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                 variables?.Publish(this, "", "", "", "");
                 // A problem is text to read, so the logo makes way for it; plain silence shows the logo.
                 var problem = source.Problem;
-                logo = LyricsFrame.StepLogo(logo, playing: problem is not null, elapsed);
+                logo = StepLogo(playing: problem is not null, elapsed);
                 Show(problem is not null ? LyricsFrame.Message(problem) : Frame.Peek());
                 await Task.Delay(logo is > 0 and < 1 ? NextFrame() : TimeSpan.FromSeconds(1), token);
                 continue;
@@ -242,7 +259,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                 continue;
             }
 
-            logo = LyricsFrame.StepLogo(logo, playback.Playing, elapsed);
+            logo = StepLogo(playback.Playing, elapsed);
             // Equal frames send nothing: the state compares records by value.
             Show(_lines.Count > 0 ? Lyrics.FrameAt(_lines, playback.Position.TotalSeconds - delay) : Frame.Peek());
             var shown = _lines.Count > 0 ? Frame.Peek() : null;
@@ -277,11 +294,11 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     private static string Words(LyricText? text) => text is null ? "" : text.Main.Length > 0 ? text.Main : text.AdLib;
 
     // Windows timers tick every ~15.6 ms, so a plain 36 ms wait lasts ~47 ms. Waiting until the next point
-    // on a 36 ms schedule mixes short and long waits that average out to 36 ms.
+    // on a fixed schedule mixes short and long waits that average out to the tick.
     private TimeSpan NextFrame()
     {
         var now = _frames.Elapsed;
-        _nextFrame = now - _nextFrame > SlideTick * 3 ? now + SlideTick : _nextFrame + SlideTick;
+        _nextFrame = now - _nextFrame > _tick * 3 ? now + _tick : _nextFrame + _tick;
         return _nextFrame > now ? _nextFrame - now : TimeSpan.Zero;
     }
 }

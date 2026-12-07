@@ -44,6 +44,17 @@ public sealed class Checks
         var shortBreaks = Lyrics.Parse("[00:01.00]first line\n[00:05.40]\n[00:05.00]one <00:06.00>two <00:07.00>three\n[00:09.00]\n[00:09.50]after\n[00:12.00]\n[00:20.00]end");
         Eq(string.Join("|", shortBreaks.Select(b => FormattableString.Invariant($"{b.Time}:{b.Text.Main}"))), $"1:first line|5:one two three|9.5:after|12:{Lyrics.Instrumental}|20:end");
 
+        // Animation modes: anything unknown is Smooth; Light keeps a frame the same until the next word lights up.
+        Eq(Animations.Read(null), Animations.Smooth);
+        Eq(Animations.Read("fast"), Animations.Smooth);
+        Eq(Animations.Read(Animations.Light), Animations.Light);
+        var timedLine = new LyricText("red blue green", "", [new(1, 2, "red"), new(2, 3, "blue"), new(3, 4, "green")]);
+        var sliding = new LyricsFrame(LyricText.Empty, LyricText.Empty, timedLine, LyricText.Empty, 0.4, Clock: 2.1);
+        Eq(sliding.Still(), sliding with { Progress = 1, Clock = 2 });
+        Eq((sliding with { Clock = 2.9 }).Still(), sliding.Still());
+        Eq((sliding with { Clock = 0.5 }).Still().Clock, 0.0);
+        Eq((sliding with { Clock = -1 }).Still().Clock, -1.0);
+
         // Lines from a source that already split them (lrcmux).
         var fl = Lyrics.FromLines([Line(12.5, "b (yo)"), Line(3.0, "a"), Line(20, "")]);
         Eq(fl.Count, 3);

@@ -24,6 +24,7 @@ the previous, current and next line, sliding up as the song goes on.
 - **Font, font size and text align** (left, centre or right) come from the same panel.
 - **Lyrics delay** moves the lyrics up to 5 seconds later or earlier, for a player or speaker that lags.
 - **Reduce motion** in the same panel turns off the sliding, zooming, turning and word growth.
+- **Animation** in the same panel sets how much the widget moves. Smooth is the full animation; Balanced sends about half the updates; Light only changes the tile when a line changes or a word lights up, without sliding or growing, for when a game or another heavy app makes the lyrics lag.
 - **Romanization** shows Japanese lines in romaji and Chinese in pinyin, in place of the original, and spells out Korean,
   Hindi, Punjabi and Cyrillic (Russian, Ukrainian, Belarusian, Bulgarian, Serbian, Macedonian, Kyrgyz, told apart by
   the letters only each uses) in Latin letters. Romaji a lyrics source gives (LRCLIB uploads with them in parentheses) is used as it is; otherwise
