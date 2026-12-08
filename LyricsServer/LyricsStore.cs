@@ -39,7 +39,9 @@ public sealed class LyricsStore(string directory, Func<Track, string, string?, C
                 return (Lines(fix), true);
         }
 
-        providerPriority = choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
+        providerPriority = choice == LyricsChoices.Priority
+            ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) ?? string.Join(",", LyricsChoices.DefaultPriority)
+            : choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
         var key = LyricsCache.KeyFor(track, choice, providerPriority);
         var path = Path.Combine(_cache, key + ".json");
         if (track.Duration > TimeSpan.Zero && Read(path) is { } saved)

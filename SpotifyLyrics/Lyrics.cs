@@ -639,6 +639,9 @@ public static partial class Lyrics
     /// a version whose lines barely appear in any other, nor in <paramref name="reference"/> (the original song's
     /// lyrics, for a remix), is another song's lyrics uploaded under this title. Null when there is none.
     /// </summary>
+    public static LyricsCandidate? PickFirstAvailable(IReadOnlyList<LyricsCandidate> candidates, IReadOnlyList<string> providerPriority) =>
+        providerPriority.Select(id => candidates.FirstOrDefault(c => c.Source == id && c.Lines.Count > 0)).FirstOrDefault(c => c is not null);
+
     public static LyricsCandidate? Pick(IReadOnlyList<LyricsCandidate> candidates, IReadOnlyList<LyricLine>? reference = null, IReadOnlyList<string>? providerPriority = null)
     {
         var usable = candidates.Where(c => c.Lines.Count > 0).ToList();

@@ -39,7 +39,7 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
   whole: KuGou and YouTube Music had a longer edit's timing (first line at 0:18) under the 1:54 "soak city (do it)",
   while four lrclib uploads had its real 0:08. Requested ("the lyrics of this song is completely late").
 
-In automatic mode, optional provider priority breaks ties after source agreement and word timing. It does not override a stronger match. The setting is off by default; numbered choices set the order. Duplicate choices are ignored and omitted providers follow the existing default order.
+Automatic compares the sources by agreement and word timing, using its original tie breakers. Priority order is a separate lyrics source choice that picks the first provider in the numbered list with synced lyrics. Duplicate choices are ignored and omitted providers follow the default order.
 
 ## Colour
 

@@ -310,7 +310,7 @@ public static partial class Admin
                 canUndo = File.Exists(backup),
                 saved = new { songs, bytes },
                 disk = new { free = drive.AvailableFreeSpace, total = drive.TotalSize },
-                sources = LyricsChoices.All.Where(c => c.Id != LyricsChoices.Auto).Select(c => new { c.Id, c.Label, state = stats.Sources.GetValueOrDefault(c.Id) }),
+                sources = LyricsChoices.All.Where(c => LyricsChoices.ProviderIds.Contains(c.Id)).Select(c => new { c.Id, c.Label, state = stats.Sources.GetValueOrDefault(c.Id) }),
                 romaji = romaji is null ? (bool?)null : await RomajiUpAsync(romaji),
                 days = stats.Read(),
             });
@@ -370,7 +370,7 @@ public static partial class Admin
             }
 
             var track = new Track(song.Title, song.Artist, "", TimeSpan.FromSeconds(song.Duration ?? 0));
-            var answers = await Task.WhenAll(LyricsChoices.All.Where(c => c.Id != LyricsChoices.Auto)
+            var answers = await Task.WhenAll(LyricsChoices.All.Where(c => LyricsChoices.ProviderIds.Contains(c.Id))
                 .Select(async c => (c.Id, c.Label, Answer: await sources.TryFetchAsync(c.Id, track, token))));
             var picked = Lyrics.Pick([.. answers.Select(a => a.Answer).OfType<LyricsCandidate>()]);
             var fix = store.Override(track);
@@ -412,7 +412,7 @@ public static partial class Admin
             }
 
             var source = fix.Source is { Length: > 0 } named ? named : null;
-            if (source is not null && (source == LyricsChoices.Auto || LyricsChoices.Read(source) != source))
+            if (source is not null && (!LyricsChoices.ProviderIds.Contains(source)))
             {
                 return Results.Text("That is not one of the sources.", statusCode: StatusCodes.Status400BadRequest);
             }

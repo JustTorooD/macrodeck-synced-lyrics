@@ -66,7 +66,9 @@ app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? ar
     try
     {
         var providerPriority = LyricsChoices.ReadPriority(priority?.Split(','));
-        var (lines, complete) = await store.GetAsync(track, LyricsChoices.Read(choice), token, providerPriority);
+        var selectedChoice = LyricsChoices.Read(choice);
+        var (lines, complete) = await store.GetAsync(track, selectedChoice, token, providerPriority);
+        response.Headers["X-Lyrics-Choice"] = selectedChoice;
         if (providerPriority is not null)
         {
             response.Headers["X-Lyrics-Priority"] = providerPriority;

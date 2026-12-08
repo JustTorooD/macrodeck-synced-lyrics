@@ -62,12 +62,17 @@ public sealed class Checks
         Eq(fl[1].Text, new LyricText("b", "yo"));
         Eq(fl[2].Text.Main, Lyrics.Instrumental);
 
-        // A custom provider order fills duplicates from the default and breaks only otherwise equal picks.
+        // Provider order fills duplicates from the default. Automatic still breaks ties as before; priority mode takes the first available.
         Eq(LyricsChoices.ReadPriority(["lrcred", "lrcred", "unknown"]), "lrcred,lrclib,deezer,ytmusic,unison,netease,kugou");
         var tieLines = Lyrics.Parse("[00:01]same line");
         var tie = Lyrics.Pick([new("lrclib", tieLines), new("deezer", tieLines)], providerPriority: ["lrclib", "deezer"]);
         Eq(tie?.Source, "lrclib");
         Eq(LyricsChoices.ReadPriority(null), null);
+        Eq(LyricsChoices.Read(LyricsChoices.Priority), LyricsChoices.Priority);
+        Eq(LyricsChoices.ProviderIds.Contains(LyricsChoices.Priority), false);
+        var priorityPick = Lyrics.PickFirstAvailable([new("lrclib", tieLines), new("deezer", tieLines)], ["deezer", "lrclib"]);
+        Eq(priorityPick?.Source, "deezer");
+        Eq(Lyrics.PickFirstAvailable([new("deezer", Array.Empty<LyricLine>()), new("lrclib", tieLines)], ["deezer", "lrclib"])?.Source, "lrclib");
 
         // Picking an upload: same song, same length, then most ad-libs.
         var plain = new LyricsUpload("Song", "Art", 200, "[00:01]a");
@@ -559,6 +564,15 @@ public sealed class Checks
                 await server.GetAsync(played, LyricsChoices.Auto, CancellationToken.None);
                 await server.GetAsync(played, LyricsChoices.Auto, CancellationToken.None);
                 Eq(fetches, 1);
+                string? prioritySeen = null;
+                var priorityStore = new LyricsServer.LyricsStore(data, (_, choice, order, _) =>
+                {
+                    Eq(choice, LyricsChoices.Priority);
+                    prioritySeen = order;
+                    return Task.FromResult(((IReadOnlyList<LyricLine>)Lyrics.Parse("[00:01.00]ordered"), true));
+                }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+                await priorityStore.GetAsync(played, LyricsChoices.Priority, CancellationToken.None, "deezer,lrclib");
+                Eq(prioritySeen, LyricsChoices.ReadPriority(["deezer", "lrclib"]));
                 await server.GetAsync(played with { Duration = TimeSpan.Zero }, LyricsChoices.Auto, CancellationToken.None);
                 await server.GetAsync(played with { Duration = TimeSpan.Zero }, LyricsChoices.Auto, CancellationToken.None);
                 Eq(fetches, 3);

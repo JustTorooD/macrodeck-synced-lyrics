@@ -59,7 +59,6 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string SpicetifyPortKey = "spicetifyBridgePort";
     private const string VisibleLinesKey = "visibleLines";
     private const string LineSpacingKey = "lineSpacingPercent";
-    private const string ProviderPriorityEnabledKey = "providerPriorityEnabled";
     private static string ProviderPriorityKey(int index) => $"providerPriority{index + 1}";
     private const string ReduceMotionKey = "reduceMotion";
     private const string WordSyncKey = "wordSync";
@@ -244,8 +243,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var song = SongSources.Read(ReadString(data, SongSourceKey));
         var bridgePort = ReadSpicetifyPort(data);
         var choice = LyricsChoices.Read(ReadString(data, LyricsSourceKey));
-        var providerPriority = ReadBool(data, ProviderPriorityEnabledKey, false)
-            ? LyricsChoices.ReadPriority(Enumerable.Range(0, 7).Select(i => ReadString(data, ProviderPriorityKey(i))))
+        var providerPriority = choice == LyricsChoices.Priority
+            ? LyricsChoices.ReadPriority(Enumerable.Range(0, 7).Select(i => ReadString(data, ProviderPriorityKey(i)))) ?? string.Join(",", LyricsChoices.DefaultPriority)
             : null;
         var delay = ReadDelay(data);
         var romanize = ReadBool(data, RomanizeKey, false);
@@ -294,10 +293,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var song = new UiState<string>(SongSources.Read(ReadString(data, SongSourceKey)));
         var bridgePort = new UiState<double>(ReadSpicetifyPort(data));
         var choice = new UiState<string>(LyricsChoices.Read(ReadString(data, LyricsSourceKey)));
-        var priorityEnabled = new UiState<bool>(ReadBool(data, ProviderPriorityEnabledKey, false));
         var priorityStates = Enumerable.Range(0, 7).Select(i => new UiState<string>(
-            LyricsChoices.Read(ReadString(data, ProviderPriorityKey(i))) is var id && id != LyricsChoices.Auto ? id : LyricsChoices.DefaultPriority[i])).ToArray();
-        var providerOptions = UiValue.Of<IReadOnlyList<UiOption>>([.. LyricsChoices.All.Where(c => c.Id != LyricsChoices.Auto).Select(c => UiOption.Of(c.Id, LocalizedText.FromLiteral(c.Label)))]);
+            LyricsChoices.Read(ReadString(data, ProviderPriorityKey(i))) is var id && LyricsChoices.ProviderIds.Contains(id) ? id : LyricsChoices.DefaultPriority[i])).ToArray();
+        var providerOptions = UiValue.Of<IReadOnlyList<UiOption>>([.. LyricsChoices.All.Where(c => LyricsChoices.ProviderIds.Contains(c.Id)).Select(c => UiOption.Of(c.Id, LocalizedText.FromLiteral(c.Label)))]);
         var clientId = new UiState<string>(ReadString(data, ClientIdKey) ?? "");
         var status = new UiState<string>(_account.IsConnected ? "Connected to Spotify." : "Not connected.");
         var reduceMotion = new UiState<bool>(ReadBool(data, ReduceMotionKey, false));
@@ -443,14 +441,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                             [.. LyricsChoices.All.Select(c => UiOption.Of(c.Id, LocalizedText.FromLiteral(c.Label)))]),
                         Binding = Bind.To(choice),
                     },
-                    new UiBooleanInput
-                    {
-                        Key = ProviderPriorityEnabledKey,
-                        Label = "Customize provider priority",
-                        Description = "In automatic mode this order breaks ties after source agreement and word timing.",
-                        Binding = Bind.To(priorityEnabled),
-                    },
-                    new UiProse { Key = "providerPriorityHelp", Text = UiText.From(() => "Priority order is used only in automatic mode. Duplicate choices are ignored; missing providers follow the default order.") },
+                    new UiProse { Key = "providerPriorityHelp", Text = UiText.From(() => "Priority order uses the first provider below that has synced lyrics. Automatic compares the sources without this order. Duplicate choices are ignored.") },
                     .. priorityStates.Select((state, index) => new UiChoiceInput
                     {
                         Key = ProviderPriorityKey(index),

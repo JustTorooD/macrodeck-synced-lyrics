@@ -6,10 +6,11 @@ namespace SpotifyLyrics;
 
 public sealed record Track(string Title, string Artist, string Album, TimeSpan Duration);
 
-/// <summary>Where lyrics come from: every source compared, or one source only.</summary>
+/// <summary>Where lyrics come from: every source compared, first available in priority order, or one source only.</summary>
 public static class LyricsChoices
 {
     public const string Auto = "auto";
+    public const string Priority = "priority";
     public const string Lrclib = "lrclib";
     public const string Unison = "unison";
     public const string LrcRed = "lrcred";
@@ -21,6 +22,7 @@ public static class LyricsChoices
     public static readonly (string Id, string Label)[] All =
     [
         (Auto, "Automatic: compare every source"),
+        (Priority, "Priority order: first available source"),
         ("deezer", "Deezer"),
         ("ytmusic", "YouTube Music"),
         (LrcRed, "lrc.red"),
@@ -33,7 +35,7 @@ public static class LyricsChoices
     public static string Read(string? id) => All.Any(c => c.Id == id) ? id! : Auto;
 
     public static readonly string[] DefaultPriority = [Lrclib, LrcRed, "deezer", "ytmusic", Unison, Netease, "kugou"];
-    public static readonly string[] ProviderIds = [.. All.Where(c => c.Id != Auto).Select(c => c.Id)];
+    public static readonly string[] ProviderIds = [.. All.Where(c => c.Id != Auto && c.Id != Priority).Select(c => c.Id)];
 
     public static string? ReadPriority(IEnumerable<string?>? ids)
     {
@@ -160,12 +162,14 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     private static partial System.Text.RegularExpressions.Regex ArtistSeparator();
 
     /// <summary>
-    /// Lyrics from the chosen source, or the version most sources agree on. Empty when no source has synced lyrics;
+    /// Lyrics from the chosen source, the first available in priority order, or the version most sources agree on. Empty when no source has synced lyrics;
     /// throws when every source failed to answer, so the caller can try again later.
     /// </summary>
     public async Task<IReadOnlyList<LyricLine>> FetchAsync(Track track, string choice, CancellationToken token, string? providerPriority = null)
     {
-        providerPriority = choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
+        providerPriority = choice == LyricsChoices.Priority
+            ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) ?? string.Join(",", LyricsChoices.DefaultPriority)
+            : choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
         var cache = Cache;
         if (cache is not null && await TryCacheAsync(() => cache.ReadAsync(track, choice, DateTimeOffset.Now, token, providerPriority)) is { Count: > 0 } saved)
         {
@@ -214,6 +218,11 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
         try
         {
             using var response = await _server.GetAsync(ServerUri(Server, "v1/lyrics", track, choice, providerPriority), token);
+            if (choice == LyricsChoices.Priority && (!response.Headers.TryGetValues("X-Lyrics-Choice", out var serverChoice) || serverChoice.SingleOrDefault() != choice))
+            {
+                return null;
+            }
+
             if (providerPriority is not null && (!response.Headers.TryGetValues("X-Lyrics-Priority", out var applied) || applied.SingleOrDefault() != providerPriority))
             {
                 return null;
@@ -245,7 +254,9 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     /// </summary>
     public async Task ReportAsync(Track track, string choice, CancellationToken token, string? providerPriority = null)
     {
-        providerPriority = choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
+        providerPriority = choice == LyricsChoices.Priority
+            ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) ?? string.Join(",", LyricsChoices.DefaultPriority)
+            : choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
         using var response = await _server.PostAsync(ServerUri(Server ?? DefaultServer, "v1/report", track, choice, providerPriority), null, token);
         response.EnsureSuccessStatusCode();
         if (Cache is { } cache)
@@ -269,8 +280,10 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
 
     public async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> FetchFromSourcesAsync(Track track, string choice, string? providerPriority, CancellationToken token)
     {
-        providerPriority = choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
-        string[] wanted = choice == LyricsChoices.Auto
+        providerPriority = choice == LyricsChoices.Priority
+            ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) ?? string.Join(",", LyricsChoices.DefaultPriority)
+            : choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
+        string[] wanted = choice is LyricsChoices.Auto or LyricsChoices.Priority
             ? [.. LyricsChoices.Lrcmux, LyricsChoices.Lrclib, LyricsChoices.Unison, LyricsChoices.LrcRed, LyricsChoices.Netease]
             : [choice];
         var reference = choice == LyricsChoices.Auto ? FetchOriginalAsync(track, token) : Task.FromResult<IReadOnlyList<LyricLine>>([]);
@@ -308,7 +321,9 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
             throw new HttpRequestException("No lyrics source could be reached.");
         }
 
-        var picked = Lyrics.Pick(candidates, await reference, providerPriority?.Split(','));
+        var picked = choice == LyricsChoices.Priority
+            ? Lyrics.PickFirstAvailable(candidates, providerPriority!.Split(','))
+            : Lyrics.Pick(candidates, await reference, providerPriority?.Split(','));
         if (picked is not null)
         {
             Picked?.Invoke(picked.Source);
@@ -320,7 +335,7 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
         }
 
         // Word-timed lyrics with no ad-lib at all may have them as lines of their own: other sources mark them.
-        var helpers = choice == LyricsChoices.Auto
+        var helpers = choice is LyricsChoices.Auto or LyricsChoices.Priority
             ? candidates
             : [.. (await Task.WhenAll(new[] { "ytmusic", "deezer", LyricsChoices.Lrclib }.Where(s => s != choice).Select(s => TryFetchAsync(s, track, token)))).OfType<LyricsCandidate>()];
         var lines = Lyrics.BorrowAdLibs(picked.Lines, helpers
