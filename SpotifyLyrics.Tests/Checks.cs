@@ -445,11 +445,17 @@ public sealed class Checks
         // Macro Deck binds this setting as a double, so persisted 5.0 must enable the extra lyric rows.
         {
             var readLines = typeof(LyricsIntegration).GetMethod("ReadVisibleLines", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            using var four = System.Text.Json.JsonDocument.Parse("""{"visibleLines":4.0}""");
             using var five = System.Text.Json.JsonDocument.Parse("""{"visibleLines":5.0}""");
+            using var six = System.Text.Json.JsonDocument.Parse("""{"visibleLines":6.0}""");
+            using var eight = System.Text.Json.JsonDocument.Parse("""{"visibleLines":8.0}""");
             using var three = System.Text.Json.JsonDocument.Parse("""{"visibleLines":3.0}""");
             using var seven = System.Text.Json.JsonDocument.Parse("""{"visibleLines":7.0}""");
             using var nine = System.Text.Json.JsonDocument.Parse("""{"visibleLines":9.0}""");
+            Eq(readLines.Invoke(null, [four.RootElement]), 4);
             Eq(readLines.Invoke(null, [five.RootElement]), 5);
+            Eq(readLines.Invoke(null, [six.RootElement]), 6);
+            Eq(readLines.Invoke(null, [eight.RootElement]), 8);
             Eq(readLines.Invoke(null, [three.RootElement]), 3);
             Eq(readLines.Invoke(null, [seven.RootElement]), 7);
             Eq(readLines.Invoke(null, [nine.RootElement]), 9);
