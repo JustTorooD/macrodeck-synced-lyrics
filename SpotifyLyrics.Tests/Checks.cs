@@ -460,13 +460,22 @@ public sealed class Checks
             Eq(readLines.Invoke(null, [seven.RootElement]), 7);
             Eq(readLines.Invoke(null, [nine.RootElement]), 9);
 
+            var readSpacing = typeof(LyricsIntegration).GetMethod("ReadLineSpacingPercent", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            using var compact = System.Text.Json.JsonDocument.Parse("""{"lineSpacingPercent":75.0}""");
+            using var tooSmall = System.Text.Json.JsonDocument.Parse("""{"lineSpacingPercent":20.0}""");
+            using var tooLarge = System.Text.Json.JsonDocument.Parse("""{"lineSpacingPercent":150.0}""");
+            Eq(readSpacing.Invoke(null, [compact.RootElement]), 75.0);
+            Eq(readSpacing.Invoke(null, [tooSmall.RootElement]), 50.0);
+            Eq(readSpacing.Invoke(null, [tooLarge.RootElement]), 110.0);
+            Eq(readSpacing.Invoke(null, [three.RootElement]), 100.0);
+
             var spacing = typeof(LyricsIntegration).GetMethod("SpacingForVisibleLines", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
             var previousStep = double.MaxValue;
             for (var count = 3; count <= 9; count++)
             {
                 var step = (double)spacing.Invoke(null, [count])!;
                 Eq(step < previousStep, true);
-                Eq(step * (count / 2) <= 0.42 + 0.000001, true);
+                Eq(step * 1.1 * (count / 2) <= 0.42 + 0.000001, true);
                 previousStep = step;
             }
         }

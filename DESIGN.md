@@ -78,4 +78,4 @@ In automatic mode, optional provider priority breaks ties after source agreement
 ## Layout (rhythm 1: one fixed composition)
 
 - At least 2 columns wide; a narrower tile says so instead of squeezing the lyrics. Requested ("2 spaces").
-- Line spacing shrinks with each added line from four through nine, keeping the outer lines inside the tile. Six and seven reduce text size; eight and nine reduce it further. Even counts show one extra line above the current line.
+- Line spacing shrinks with each added line from four through nine, keeping the outer lines inside the tile. The Line spacing field scales that distance from 50 to 110 percent; 100 keeps automatic spacing. Even line counts leave room for the larger setting without cutting off the outer lines. Six and seven reduce text size; eight and nine reduce it further. Even counts show one extra line above the current line.

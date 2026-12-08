@@ -58,6 +58,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string ClientIdKey = "spotifyClientId";
     private const string SpicetifyPortKey = "spicetifyBridgePort";
     private const string VisibleLinesKey = "visibleLines";
+    private const string LineSpacingKey = "lineSpacingPercent";
     private const string ProviderPriorityEnabledKey = "providerPriorityEnabled";
     private static string ProviderPriorityKey(int index) => $"providerPriority{index + 1}";
     private const string ReduceMotionKey = "reduceMotion";
@@ -124,12 +125,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             new WidgetTypeDescriptor(
                 "lyrics",
                 LocalizedText.FromLiteral("Synced Lyrics for Spotify"),
-                LocalizedText.FromLiteral("Synced lyrics: choose three lines or five, with the current line centred. At least 2 columns wide."),
+                LocalizedText.FromLiteral("Synced lyrics: choose 3 to 9 lines, with the current line centred. At least 2 columns wide."),
                 DataSchema: """
                     {"type":"object","properties":{
                       "backgroundColor":{"type":"string"},"border":{"type":"object"},
                       "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},"spicetifyBridgePort":{"type":"number"},
-                      "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},"visibleLines":{"type":"number"},"providerPriorityEnabled":{"type":"boolean"},"providerPriority1":{"type":"string"},"providerPriority2":{"type":"string"},"providerPriority3":{"type":"string"},"providerPriority4":{"type":"string"},"providerPriority5":{"type":"string"},"providerPriority6":{"type":"string"},"providerPriority7":{"type":"string"},
+                      "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},"visibleLines":{"type":"number"},"lineSpacingPercent":{"type":"number"},"providerPriorityEnabled":{"type":"boolean"},"providerPriority1":{"type":"string"},"providerPriority2":{"type":"string"},"providerPriority3":{"type":"string"},"providerPriority4":{"type":"string"},"providerPriority5":{"type":"string"},"providerPriority6":{"type":"string"},"providerPriority7":{"type":"string"},
                       "lyricsDelay":{"type":"number"},"romanize":{"type":"boolean"},"animation":{"type":"string"},"flows":{"type":"array"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
                     """,
                 HasConfiguration: true)
@@ -306,6 +307,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var romanize = new UiState<bool>(ReadBool(data, RomanizeKey, false));
         var animation = new UiState<string>(Animations.Read(ReadString(data, AnimationKey)));
         var visibleLines = new UiState<double>(ReadVisibleLines(data));
+        var lineSpacing = new UiState<double>(ReadLineSpacingPercent(data));
         var flows = new UiState<JsonElement>(data.ValueKind == JsonValueKind.Object && data.TryGetProperty(FlowsKey, out var stored)
             ? stored.Clone()
             : JsonDocument.Parse("[]").RootElement.Clone());
@@ -478,6 +480,17 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         ShowSlider = UiValue.Of(true),
                         Binding = Bind.To(visibleLines),
                     },
+                    new UiNumberInput
+                    {
+                        Key = LineSpacingKey,
+                        Label = "Line spacing (%)",
+                        Description = "100 uses automatic spacing for the visible line count. Lower values bring lines closer; higher values spread them out.",
+                        Min = UiValue.Of(50.0),
+                        Max = UiValue.Of(110.0),
+                        Step = UiValue.Of(5.0),
+                        ShowSlider = UiValue.Of(true),
+                        Binding = Bind.To(lineSpacing),
+                    },
                     new UiBooleanInput
                     {
                         Key = RomanizeKey,
@@ -645,6 +658,14 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             ? Math.Clamp((int)Math.Round(lines, MidpointRounding.AwayFromZero), 3, 9)
             : 3;
 
+    private static double ReadLineSpacingPercent(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object
+        && data.TryGetProperty(LineSpacingKey, out var value)
+        && value.TryGetDouble(out var spacing)
+        && double.IsFinite(spacing)
+            ? Math.Clamp(Math.Round(spacing / 5, MidpointRounding.AwayFromZero) * 5, 50, 110)
+            : 100;
+
     /// <summary>
     /// How the tile draws its text and motion. Null colours mean the theme's own text roles, which stay readable on
     /// the tile's own face. Shadow is for a background whose colour is unknown; Still turns the slides and turns off.
@@ -652,7 +673,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     /// Scale and Align come from the font size and text align fields.
     /// </summary>
     private sealed record Look(string? Primary, string? Secondary, bool Shadow, bool Still, bool ByWord, string? Font,
-        double Scale = 1, string Align = UiComponentAlignments.Center);
+        double Scale = 1, string Align = UiComponentAlignments.Center, double LineSpacingScale = 1);
 
     // Macro Deck's font size is in points, 14 by default for a button's label; the lyrics grow or shrink by the same
     // ratio. Kept to half and one and a half times: past that the lines run into each other.
@@ -686,7 +707,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             ByWord: ReadBool(data, WordSyncKey, true),
             Font: appearance.FontFaceId is { Length: > 0 } font ? font : null,
             Scale: ScaleFor(appearance.FontSize),
-            Align: AlignFor(appearance.TextAlign));
+            Align: AlignFor(appearance.TextAlign),
+            LineSpacingScale: ReadLineSpacingPercent(data) / 100);
         // Keys along the lyrics are one or two letters: every update names a node by its whole path of keys, and a line
         // drawn word by word has a node for each word in each text layout.
         var root = Root(surface, frame, look, visibleLines) with { Fill = true };
@@ -809,13 +831,14 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // Each line starts one slot lower and slides up to its own slot; with reduced motion it appears in place.
     // The current line uses the main text colour and the lines around it the secondary one, both readable at full
     // strength, so the hierarchy never rests on fading text below the contrast minimum.
-    private static double SpacingForVisibleLines(int visibleLines) => visibleLines == 3 ? LineStep : 0.84 / visibleLines;
+    private static double SpacingForVisibleLines(int visibleLines) =>
+        visibleLines == 3 ? LineStep : (visibleLines % 2 == 0 ? 0.75 : 0.84) / visibleLines;
 
     private static UiTransform Line(UiSurface surface, Look look, string key, int slot, Func<LyricsFrame> frame, Func<LyricsFrame, LyricText> text, int visibleLines = 3)
     {
         var fadeRadius = slot <= 0 ? visibleLines / 2 : (visibleLines - 1) / 2;
         var densityScale = visibleLines switch { >= 8 => 0.7, >= 6 => 0.85, _ => 1.0 };
-        var lineStep = SpacingForVisibleLines(visibleLines);
+        var lineStep = SpacingForVisibleLines(visibleLines) * look.LineSpacingScale;
         double Offset() => look.Still ? slot : slot + 1 - frame().Progress;
         var (mainRole, mainColour) = slot == 0
             ? (UiComponentTextRoles.Primary, look.Primary)

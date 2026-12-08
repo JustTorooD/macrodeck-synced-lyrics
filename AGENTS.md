@@ -10,7 +10,7 @@ reasons behind the design choices. Read both before changing behaviour.
 SpotifyLyrics/
   Program.cs              builder chain, nothing else
   manifest.json           identity, version, entrypoint, compatibility
-  macrodeck-build.json    the win-x64 publish target
+  macrodeck-build.json    the Windows x64, Linux x64 and Arch x64 publish targets
   LyricsIntegration.cs    the widget: settings, layouts, updates sent to Macro Deck
   LyricsEngine.cs         one per widget: follows the song, fetches, retries
   LyricsSources.cs        the lyrics sources and how their answers are compared
