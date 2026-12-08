@@ -8,7 +8,7 @@
 </a>
 
 A [Macro Deck 3](https://macro-deck.app) widget that shows the synced lyrics of the song playing on Spotify:
-the previous, current and next line, sliding up as the song goes on.
+the previous, current and next line, sliding up as the song goes on. Choose three lines or five in the widget settings.
 
 - **Word by word:** when the lyrics source times each word, the current line lights up and each word grows a
   little as it is sung, ad-libs included. Lines of up to 16 words, with up to 8 ad-lib words, are drawn this way;
@@ -23,6 +23,7 @@ the previous, current and next line, sliding up as the song goes on.
   Text switches to white or black, whichever stays readable on the colour you pick, or uses the **text colour** you set.
 - **Font, font size and text align** (left, centre or right) come from the same panel.
 - **Lyrics delay** moves the lyrics up to 5 seconds later or earlier, for a player or speaker that lags.
+- **Visible lyric lines** shows three lines by default, or five with another line before and after the current one.
 - **Reduce motion** in the same panel turns off the sliding, zooming, turning and word growth.
 - **Animation** in the same panel sets how much the widget moves. Smooth is the full animation; Balanced sends about half the updates; Light only changes the tile when a line changes or a word lights up, without sliding or growing, for when a game or another heavy app makes the lyrics lag.
 - **Romanization** shows Japanese lines in romaji and Chinese in pinyin, in place of the original, and spells out Korean,

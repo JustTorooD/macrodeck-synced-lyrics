@@ -57,6 +57,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string LyricsSourceKey = "lyricsSource";
     private const string ClientIdKey = "spotifyClientId";
     private const string SpicetifyPortKey = "spicetifyBridgePort";
+    private const string VisibleLinesKey = "visibleLines";
     private const string ReduceMotionKey = "reduceMotion";
     private const string WordSyncKey = "wordSync";
     private const string TextColorKey = "textColor";
@@ -121,12 +122,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             new WidgetTypeDescriptor(
                 "lyrics",
                 LocalizedText.FromLiteral("Synced Lyrics for Spotify"),
-                LocalizedText.FromLiteral("Synced lyrics: previous, current and next line. At least 2 columns wide."),
+                LocalizedText.FromLiteral("Synced lyrics: choose three lines or five, with the current line centred. At least 2 columns wide."),
                 DataSchema: """
                     {"type":"object","properties":{
                       "backgroundColor":{"type":"string"},"border":{"type":"object"},
                       "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},"spicetifyBridgePort":{"type":"number"},
-                      "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},
+                      "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},"visibleLines":{"type":"number"},
                       "lyricsDelay":{"type":"number"},"romanize":{"type":"boolean"},"animation":{"type":"string"},"flows":{"type":"array"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
                     """,
                 HasConfiguration: true)
@@ -295,6 +296,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var delay = new UiState<double>(ReadDelay(data));
         var romanize = new UiState<bool>(ReadBool(data, RomanizeKey, false));
         var animation = new UiState<string>(Animations.Read(ReadString(data, AnimationKey)));
+        var visibleLines = new UiState<double>(ReadVisibleLines(data));
         var flows = new UiState<JsonElement>(data.ValueKind == JsonValueKind.Object && data.TryGetProperty(FlowsKey, out var stored)
             ? stored.Clone()
             : JsonDocument.Parse("[]").RootElement.Clone());
@@ -440,6 +442,17 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         Step = UiValue.Of(0.1),
                         ShowSlider = UiValue.Of(true),
                         Binding = Bind.To(delay),
+                    },
+                    new UiNumberInput
+                    {
+                        Key = VisibleLinesKey,
+                        Label = "Visible lyric lines",
+                        Description = "3 shows one line before and after the current line. 5 adds another line on each side.",
+                        Min = UiValue.Of(3.0),
+                        Max = UiValue.Of(5.0),
+                        Step = UiValue.Of(2.0),
+                        ShowSlider = UiValue.Of(true),
+                        Binding = Bind.To(visibleLines),
                     },
                     new UiBooleanInput
                     {
@@ -600,6 +613,14 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             ? port
             : 8975;
 
+    private static int ReadVisibleLines(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object
+        && data.TryGetProperty(VisibleLinesKey, out var value)
+        && value.TryGetInt32(out var lines)
+        && lines >= 5
+            ? 5
+            : 3;
+
     /// <summary>
     /// How the tile draws its text and motion. Null colours mean the theme's own text roles, which stay readable on
     /// the tile's own face. Shadow is for a background whose colour is unknown; Still turns the slides and turns off.
@@ -627,6 +648,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private static UiStack Tile(UiSurface surface, Func<LyricsFrame> frame)
     {
         var data = UiWidgetSurface.Data(surface);
+        var visibleLines = ReadVisibleLines(data);
         var appearance = UiWidgetAppearance.Read(data);
         var background = appearance.BackgroundColor;
         var colours = background is { Length: > 0 } ? Lyrics.ReadableText(background) : null;
@@ -643,13 +665,13 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             Align: AlignFor(appearance.TextAlign));
         // Keys along the lyrics are one or two letters: every update names a node by its whole path of keys, and a line
         // drawn word by word has a node for each word in each of its five layouts.
-        var root = Root(surface, frame, look) with { Fill = true };
+        var root = Root(surface, frame, look, visibleLines) with { Fill = true };
         return background is { Length: > 0 }
             ? new UiStack { Key = "b", Background = UiValue.Of(background), Children = [root] }
             : new UiStack { Key = "b", Children = [root] };
     }
 
-    private static UiResponsive Root(UiSurface surface, Func<LyricsFrame> frame, Look look) => new()
+    private static UiResponsive Root(UiSurface surface, Func<LyricsFrame> frame, Look look, int visibleLines) => new()
     {
         Key = "r",
         Default = new UiStack
@@ -686,10 +708,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     // Macro Deck receives, which may be at most 32 levels deep, and a line drawn word by word is deep.
                     Children =
                     [
+                        Line(surface, look, "e", -3, frame, f => visibleLines >= 5 ? f.Earlier : LyricText.Empty),
                         Line(surface, look, "o", -2, frame, f => f.Outgoing),
                         Line(surface, look, "p", -1, frame, f => f.Previous),
                         Line(surface, look, "c", 0, frame, f => f.Current),
                         Line(surface, look, "n", 1, frame, f => f.Next),
+                        Line(surface, look, "l", 2, frame, f => visibleLines >= 5 ? f.Later : LyricText.Empty),
                         Logo(frame, look),
                     ],
                 },

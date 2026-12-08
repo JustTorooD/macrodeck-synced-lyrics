@@ -24,8 +24,8 @@ public sealed class Checks
         var l = Lyrics.Parse("[ar:X]\n[00:10.50]one (hey)\r\n[00:20.00][01:05.25]two\n[00:30.00]\nplain");
         Eq(l.Count, 4);
         Eq(l[2].Text, T(Lyrics.Instrumental));
-        Eq(Lyrics.FrameAt(l, 0), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), 1));
-        Eq(Lyrics.FrameAt(l, 15), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two"), 1));
+        Eq(Lyrics.FrameAt(l, 0), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), 1) { Later = T("two") });
+        Eq(Lyrics.FrameAt(l, 15), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two"), 1) { Later = T(Lyrics.Instrumental) });
         Eq(Lyrics.FrameAt(l, 20).Progress, 0.0);
         Eq(Lyrics.FrameAt(l, 99).Outgoing, T("two"));
 

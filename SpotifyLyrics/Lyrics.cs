@@ -33,6 +33,10 @@ public sealed record LyricsCandidate(string Source, IReadOnlyList<LyricLine> Lin
 /// </summary>
 public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricText Current, LyricText Next, double Progress, double Logo = 0, double Clock = -1)
 {
+    /// <summary>The additional lines shown when the widget is set to display five lines.</summary>
+    public LyricText Earlier { get; init; } = LyricText.Empty;
+    public LyricText Later { get; init; } = LyricText.Empty;
+
     public const double LogoSeconds = 0.6;
 
     /// <summary>Moves the logo amount toward its target by the time that has passed.</summary>
@@ -798,7 +802,11 @@ public static partial class Lyrics
         // The song's position only while a word of this line is still growing or settling, so a finished line stops sending updates.
         LyricWord[] timed = index >= 0 ? [.. lines[index].Text.Words ?? [], .. lines[index].Text.AdLibWords ?? []] : Array.Empty<LyricWord>();
         var clock = timed.Length > 0 && seconds < timed.Max(w => w.End) + WordSettleSeconds ? seconds : -1;
-        return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), eased, Clock: clock);
+        return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), eased, Clock: clock)
+        {
+            Earlier = At(index - 3),
+            Later = At(index + 2),
+        };
 
         // The slot just before the first line is the intro.
         LyricText At(int i) =>
