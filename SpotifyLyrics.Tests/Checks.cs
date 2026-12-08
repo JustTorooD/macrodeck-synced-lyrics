@@ -62,6 +62,13 @@ public sealed class Checks
         Eq(fl[1].Text, new LyricText("b", "yo"));
         Eq(fl[2].Text.Main, Lyrics.Instrumental);
 
+        // A custom provider order fills duplicates from the default and breaks only otherwise equal picks.
+        Eq(LyricsChoices.ReadPriority(["lrcred", "lrcred", "unknown"]), "lrcred,lrclib,deezer,ytmusic,unison,netease,kugou");
+        var tieLines = Lyrics.Parse("[00:01]same line");
+        var tie = Lyrics.Pick([new("lrclib", tieLines), new("deezer", tieLines)], providerPriority: ["lrclib", "deezer"]);
+        Eq(tie?.Source, "lrclib");
+        Eq(LyricsChoices.ReadPriority(null), null);
+
         // Picking an upload: same song, same length, then most ad-libs.
         var plain = new LyricsUpload("Song", "Art", 200, "[00:01]a");
         var rich = new LyricsUpload("song", "Art", 201.5, "[00:01]a (b)\n[00:02]c (d)");

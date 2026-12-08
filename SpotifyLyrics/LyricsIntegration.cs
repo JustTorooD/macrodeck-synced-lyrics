@@ -58,6 +58,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string ClientIdKey = "spotifyClientId";
     private const string SpicetifyPortKey = "spicetifyBridgePort";
     private const string VisibleLinesKey = "visibleLines";
+    private const string ProviderPriorityEnabledKey = "providerPriorityEnabled";
+    private static string ProviderPriorityKey(int index) => $"providerPriority{index + 1}";
     private const string ReduceMotionKey = "reduceMotion";
     private const string WordSyncKey = "wordSync";
     private const string TextColorKey = "textColor";
@@ -127,7 +129,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {"type":"object","properties":{
                       "backgroundColor":{"type":"string"},"border":{"type":"object"},
                       "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},"spicetifyBridgePort":{"type":"number"},
-                      "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},"visibleLines":{"type":"number"},
+                      "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},"visibleLines":{"type":"number"},"providerPriorityEnabled":{"type":"boolean"},"providerPriority1":{"type":"string"},"providerPriority2":{"type":"string"},"providerPriority3":{"type":"string"},"providerPriority4":{"type":"string"},"providerPriority5":{"type":"string"},"providerPriority6":{"type":"string"},"providerPriority7":{"type":"string"},
                       "lyricsDelay":{"type":"number"},"romanize":{"type":"boolean"},"animation":{"type":"string"},"flows":{"type":"array"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
                     """,
                 HasConfiguration: true)
@@ -208,7 +210,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
 
         try
         {
-            await _lyrics.ReportAsync(track, engine.Choice, token);
+            await _lyrics.ReportAsync(track, engine.Choice, token, engine.ProviderPriority);
             return ActionResult.Success();
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
@@ -241,13 +243,16 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var song = SongSources.Read(ReadString(data, SongSourceKey));
         var bridgePort = ReadSpicetifyPort(data);
         var choice = LyricsChoices.Read(ReadString(data, LyricsSourceKey));
+        var providerPriority = ReadBool(data, ProviderPriorityEnabledKey, false)
+            ? LyricsChoices.ReadPriority(Enumerable.Range(0, 7).Select(i => ReadString(data, ProviderPriorityKey(i))))
+            : null;
         var delay = ReadDelay(data);
         var romanize = ReadBool(data, RomanizeKey, false);
         var animation = Animations.Read(ReadString(data, AnimationKey));
         lock (_enginesGate)
         {
             // The delay is part of the key: widgets set to different delays cannot share one timing.
-            var key = FormattableString.Invariant($"{song}|{bridgePort}|{choice}|{delay}|{romanize}|{animation}");
+            var key = FormattableString.Invariant($"{song}|{bridgePort}|{choice}|{providerPriority}|{delay}|{romanize}|{animation}");
 
             // Every delay tried makes an engine; ones no widget uses any more would pile up until Macro Deck closes.
             foreach (var (oldKey, old) in _engines.Where(e => e.Key != key && e.Value != _lastEngine && e.Value.Idle).ToList())
@@ -268,7 +273,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     SongSources.Spicetify => new SpicetifyPlayback(bridgePort),
                     _ => _windows,
                 };
-                _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables, romanize, animation);
+                _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables, romanize, animation, providerPriority);
             }
 
             // A changed setting can land on another engine; it picks up the song the widget was showing.
@@ -288,6 +293,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var song = new UiState<string>(SongSources.Read(ReadString(data, SongSourceKey)));
         var bridgePort = new UiState<double>(ReadSpicetifyPort(data));
         var choice = new UiState<string>(LyricsChoices.Read(ReadString(data, LyricsSourceKey)));
+        var priorityEnabled = new UiState<bool>(ReadBool(data, ProviderPriorityEnabledKey, false));
+        var priorityStates = Enumerable.Range(0, 7).Select(i => new UiState<string>(
+            LyricsChoices.Read(ReadString(data, ProviderPriorityKey(i))) is var id && id != LyricsChoices.Auto ? id : LyricsChoices.DefaultPriority[i])).ToArray();
+        var providerOptions = UiValue.Of<IReadOnlyList<UiOption>>([.. LyricsChoices.All.Where(c => c.Id != LyricsChoices.Auto).Select(c => UiOption.Of(c.Id, LocalizedText.FromLiteral(c.Label)))]);
         var clientId = new UiState<string>(ReadString(data, ClientIdKey) ?? "");
         var status = new UiState<string>(_account.IsConnected ? "Connected to Spotify." : "Not connected.");
         var reduceMotion = new UiState<bool>(ReadBool(data, ReduceMotionKey, false));
@@ -432,6 +441,21 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                             [.. LyricsChoices.All.Select(c => UiOption.Of(c.Id, LocalizedText.FromLiteral(c.Label)))]),
                         Binding = Bind.To(choice),
                     },
+                    new UiBooleanInput
+                    {
+                        Key = ProviderPriorityEnabledKey,
+                        Label = "Customize provider priority",
+                        Description = "In automatic mode this order breaks ties after source agreement and word timing.",
+                        Binding = Bind.To(priorityEnabled),
+                    },
+                    new UiProse { Key = "providerPriorityHelp", Text = UiText.From(() => "Priority order is used only in automatic mode. Duplicate choices are ignored; missing providers follow the default order.") },
+                    .. priorityStates.Select((state, index) => new UiChoiceInput
+                    {
+                        Key = ProviderPriorityKey(index),
+                        Label = $"Provider priority {index + 1}",
+                        Options = providerOptions,
+                        Binding = Bind.To(state),
+                    }),
                     new UiNumberInput
                     {
                         Key = DelayKey,

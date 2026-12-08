@@ -39,6 +39,8 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
   whole: KuGou and YouTube Music had a longer edit's timing (first line at 0:18) under the 1:54 "soak city (do it)",
   while four lrclib uploads had its real 0:08. Requested ("the lyrics of this song is completely late").
 
+In automatic mode, optional provider priority breaks ties after source agreement and word timing. It does not override a stronger match. The setting is off by default; numbered choices set the order. Duplicate choices are ignored and omitted providers follow the existing default order.
+
 ## Colour
 
 - Text uses Macro Deck's theme roles: primary for the current line, secondary for the lines around it, so both

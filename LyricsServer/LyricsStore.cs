@@ -12,8 +12,12 @@ namespace LyricsServer;
 /// in the last 30 days, then the sources, asked once however many users play the song at the same moment.
 /// </summary>
 /// <param name="served">Told where each answer came from: "fix", "saved" or "fetched", for the admin page's counts.</param>
-public sealed class LyricsStore(string directory, Func<Track, string, CancellationToken, Task<(IReadOnlyList<LyricLine> Lines, bool Complete)>> fetchLyrics, ILogger logger, Action<string>? served = null)
+public sealed class LyricsStore(string directory, Func<Track, string, string?, CancellationToken, Task<(IReadOnlyList<LyricLine> Lines, bool Complete)>> fetchLyrics, ILogger logger, Action<string>? served = null)
 {
+    public LyricsStore(string directory, Func<Track, string, CancellationToken, Task<(IReadOnlyList<LyricLine> Lines, bool Complete)>> fetchLyrics, ILogger logger, Action<string>? served = null)
+        : this(directory, (track, choice, _, token) => fetchLyrics(track, choice, token), logger, served)
+    {
+    }
     private static readonly TimeSpan MaxAge = TimeSpan.FromDays(30);
     private readonly string _cache = Directory.CreateDirectory(Path.Combine(directory, "cache")).FullName;
     private readonly string _overrides = Path.Combine(directory, "overrides.json");
@@ -21,20 +25,22 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
     private FixFile? _fixes;
 
     /// <summary>The song's lines, and whether every source answered, so the plugin does not save them either when not.</summary>
-    public async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> GetAsync(Track track, string choice, CancellationToken token)
+    public async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> GetAsync(Track track, string choice, CancellationToken token, string? providerPriority = null)
     {
         // A fix that names a source instead of lyrics answers with that source's pick, saved under its own choice.
         switch (Override(track))
         {
             case { Source: { Length: > 0 } source }:
                 choice = LyricsChoices.Read(source);
+                providerPriority = null;
                 break;
             case { } fix:
                 served?.Invoke("fix");
                 return (Lines(fix), true);
         }
 
-        var key = LyricsCache.KeyFor(track, choice);
+        providerPriority = choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
+        var key = LyricsCache.KeyFor(track, choice, providerPriority);
         var path = Path.Combine(_cache, key + ".json");
         if (track.Duration > TimeSpan.Zero && Read(path) is { } saved)
         {
@@ -49,7 +55,7 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 served?.Invoke("fetched");
-                var (lines, complete) = await fetchLyrics(track, choice, timeout.Token);
+                var (lines, complete) = await fetchLyrics(track, choice, providerPriority, timeout.Token);
                 // "No synced lyrics" is not kept: a source may add them later. Nor is a song without a length, which
                 // matches every version of it, so it must not be what the next user of one version gets. Nor is a pick
                 // made while a source did not answer, as when one limits how often this server may ask.
@@ -71,7 +77,7 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
     }
 
     /// <summary>Deletes a song's saved lyrics, so its next play asks the sources again.</summary>
-    public void Forget(Track track, string choice) => File.Delete(Path.Combine(_cache, LyricsCache.KeyFor(track, choice) + ".json"));
+    public void Forget(Track track, string choice, string? providerPriority = null) => File.Delete(Path.Combine(_cache, LyricsCache.KeyFor(track, choice, providerPriority) + ".json"));
 
     /// <summary>When the song's lyrics were saved, or null when they are not.</summary>
     public DateTimeOffset? SavedAt(Track track, string choice)

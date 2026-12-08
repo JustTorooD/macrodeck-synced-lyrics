@@ -10,7 +10,7 @@ using SpotifyLyrics;
 namespace LyricsServer;
 
 /// <summary>A song a user marked as having wrong lyrics.</summary>
-public sealed record Report(DateTimeOffset At, string Title, string Artist, double? Duration, string Choice);
+public sealed record Report(DateTimeOffset At, string Title, string Artist, double? Duration, string Choice, string? ProviderPriority = null);
 
 /// <summary>Reports, one JSON line each in reports.jsonl, kept until the owner dismisses them.</summary>
 public sealed class Reports(string path)

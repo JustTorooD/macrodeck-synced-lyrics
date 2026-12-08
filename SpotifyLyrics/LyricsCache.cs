@@ -23,23 +23,23 @@ public sealed class LyricsCache(IIntegrationStorage storage)
     private readonly SemaphoreSlim _indexGate = new(1, 1);
 
     /// <summary>A storage key for this recording and lyrics choice: storage keys are at most 64 characters.</summary>
-    public static string KeyFor(Track track, string choice) =>
+    public static string KeyFor(Track track, string choice, string? providerPriority = null) =>
         "lyrics-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-            FormattableString.Invariant($"v{Format}|{choice}|{track.Artist}|{track.Title}|{Math.Round(track.Duration.TotalSeconds)}"))))[..32];
+            FormattableString.Invariant($"v{Format}|{choice}{(providerPriority is null ? "" : "|" + providerPriority)}|{track.Artist}|{track.Title}|{Math.Round(track.Duration.TotalSeconds)}"))))[..32];
 
     /// <summary>The saved lyrics, or null when none are saved or they are older than 30 days.</summary>
-    public async Task<IReadOnlyList<LyricLine>?> ReadAsync(Track track, string choice, DateTimeOffset now, CancellationToken token)
+    public async Task<IReadOnlyList<LyricLine>?> ReadAsync(Track track, string choice, DateTimeOffset now, CancellationToken token, string? providerPriority = null)
     {
-        var read = await storage.ReadAsync(KeyFor(track, choice), json => Parse(json) is not null, token);
+        var read = await storage.ReadAsync(KeyFor(track, choice, providerPriority), json => Parse(json) is not null, token);
         return read.Status == IntegrationStorageReadStatus.Found && read.Content is { } content
             && Parse(content) is { } entry && now - entry.Saved < MaxAge
                 ? entry.Lines
                 : null;
     }
 
-    public async Task WriteAsync(Track track, string choice, IReadOnlyList<LyricLine> lines, DateTimeOffset now, CancellationToken token)
+    public async Task WriteAsync(Track track, string choice, IReadOnlyList<LyricLine> lines, DateTimeOffset now, CancellationToken token, string? providerPriority = null)
     {
-        var key = KeyFor(track, choice);
+        var key = KeyFor(track, choice, providerPriority);
         await _indexGate.WaitAsync(token);
         try
         {
@@ -64,8 +64,8 @@ public sealed class LyricsCache(IIntegrationStorage storage)
     }
 
     /// <summary>Forgets one song's saved lyrics; it is fetched again the next time it plays.</summary>
-    public async Task ForgetAsync(Track track, string choice, CancellationToken token) =>
-        await storage.DeleteAsync(KeyFor(track, choice), token);
+    public async Task ForgetAsync(Track track, string choice, CancellationToken token, string? providerPriority = null) =>
+        await storage.DeleteAsync(KeyFor(track, choice, providerPriority), token);
 
     /// <summary>Forgets every saved song; each is fetched again the next time it plays.</summary>
     public async Task ClearAsync(CancellationToken token)

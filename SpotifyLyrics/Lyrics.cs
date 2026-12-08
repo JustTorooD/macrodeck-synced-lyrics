@@ -636,7 +636,7 @@ public static partial class Lyrics
     /// a version whose lines barely appear in any other, nor in <paramref name="reference"/> (the original song's
     /// lyrics, for a remix), is another song's lyrics uploaded under this title. Null when there is none.
     /// </summary>
-    public static LyricsCandidate? Pick(IReadOnlyList<LyricsCandidate> candidates, IReadOnlyList<LyricLine>? reference = null)
+    public static LyricsCandidate? Pick(IReadOnlyList<LyricsCandidate> candidates, IReadOnlyList<LyricLine>? reference = null, IReadOnlyList<string>? providerPriority = null)
     {
         var usable = candidates.Where(c => c.Lines.Count > 0).ToList();
         // Sources split lines differently, so one version fitting the other's timing is enough to agree. Each upload
@@ -653,7 +653,7 @@ public static partial class Lyrics
                 .OrderByDescending(s => s.Support)
                 // Of versions that keep the same time, one with each word's timing can be drawn word by word.
                 .ThenByDescending(s => s.Candidate.Lines.Count(l => l.Text.Words is not null) * 2 >= s.Candidate.Lines.Count(l => l.Text.Main != Instrumental))
-                .ThenBy(s => Rank(s.Candidate.Source, ["deezer", "ytmusic", "lrcred", "unison", "lrclib", "netease", "kugou"]))
+                .ThenBy(s => Rank(s.Candidate.Source, providerPriority ?? ["deezer", "ytmusic", "lrcred", "unison", "lrclib", "netease", "kugou"]))
                 .First().Candidate;
         }
 
@@ -662,9 +662,17 @@ public static partial class Lyrics
         var trusted = words.Any(w => w.Share >= 0.5) ? words.Where(w => w.Share >= 0.3).Select(w => w.Candidate) : usable;
         // Without agreement, lrclib first, since several of its uploads already agree on its pick; then lrc.red,
         // matched to the exact recording by its length. Unison's answers carry no length, so they come late.
-        return trusted.OrderBy(c => Rank(c.Source, ["lrclib", "lrcred", "deezer", "ytmusic", "unison", "netease", "kugou"])).FirstOrDefault();
+        return trusted.OrderBy(c => Rank(c.Source, providerPriority ?? ["lrclib", "lrcred", "deezer", "ytmusic", "unison", "netease", "kugou"])).FirstOrDefault();
 
-        static int Rank(string source, string[] order) => Array.IndexOf(order, source) is >= 0 and var i ? i : order.Length;
+        static int Rank(string source, IReadOnlyList<string> order)
+        {
+            for (var i = 0; i < order.Count; i++)
+            {
+                if (order[i] == source) return i;
+            }
+
+            return order.Count;
+        }
     }
 
     /// <summary>

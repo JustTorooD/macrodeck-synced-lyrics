@@ -266,7 +266,7 @@ public sealed partial class DiscordBot
             }
             else
             {
-                _store.Forget(new Track(report.Title, report.Artist, "", TimeSpan.FromSeconds(report.Duration ?? 0)), report.Choice);
+                _store.Forget(new Track(report.Title, report.Artist, "", TimeSpan.FromSeconds(report.Duration ?? 0)), report.Choice, report.ProviderPriority);
                 answer = Private("Forgot the saved lyrics: the next play asks the sources again.");
             }
 

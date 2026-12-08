@@ -69,6 +69,9 @@ The comparison runs on the plugin's own server, [`LyricsServer`](LyricsServer), 
 user and a song with wrong lyrics can be fixed there for all; when the server does not answer, the plugin asks the
 sources itself.
 
+In automatic mode, **Customize provider priority** lets you order the providers in the widget settings. It only breaks
+ties after agreement and word timing are considered. The setting is off by default. Duplicate choices are ignored.
+
 ## Where the song comes from
 
 Set in the widget's **Song source** setting:

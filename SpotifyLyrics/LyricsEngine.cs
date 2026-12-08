@@ -20,7 +20,7 @@ public static class Animations
 /// Follows one song source with one lyrics choice while at least one widget using them is shown, showing the lyrics
 /// <paramref name="delay"/> seconds later than the song's position (earlier when negative).
 /// </summary>
-public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null, bool romanize = false, string animation = Animations.Smooth) : IDisposable
+public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null, bool romanize = false, string animation = Animations.Smooth, string? providerPriority = null) : IDisposable
 {
     // Macro Deck accepts 30 updates per second for one widget; Smooth stays just under it, Balanced at about 15.
     private readonly TimeSpan _tick = TimeSpan.FromMilliseconds(animation == Animations.Balanced ? 67 : 36);
@@ -92,6 +92,8 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
 
     public string Choice => lyricsChoice;
 
+    public string? ProviderPriority => providerPriority;
+
     /// <summary>The song lyrics were last loaded for while it plays, for a report of wrong lyrics; null when none.</summary>
     public Track? Playing { get; private set; }
 
@@ -104,7 +106,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     /// </summary>
     public void ContinueFrom(LyricsEngine other)
     {
-        if (other == this || other.Choice != lyricsChoice || other.Romanize != romanize)
+        if (other == this || other.Choice != lyricsChoice || other.ProviderPriority != providerPriority || other.Romanize != romanize)
         {
             return;
         }
@@ -232,7 +234,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                     Playing = track;
                     try
                     {
-                        var fetched = await lyrics.FetchAsync(track, lyricsChoice, token);
+                        var fetched = await lyrics.FetchAsync(track, lyricsChoice, token, providerPriority);
                         var withBreaks = Lyrics.WithBreaks(fetched);
                         _lines = romanize ? Romanization.Romanized(withBreaks) : withBreaks;
                         if (_lines.Count == 0)
@@ -282,7 +284,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     {
         try
         {
-            await lyrics.FetchAsync(next, lyricsChoice, token);
+            await lyrics.FetchAsync(next, lyricsChoice, token, providerPriority);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !token.IsCancellationRequested)
         {

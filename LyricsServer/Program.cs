@@ -31,7 +31,7 @@ var sources = new LyricsSources(app.Logger)
     Answered = stats.Source,
     Picked = source => stats.Count(day => Stats.Add(day.Wins, source)),
 };
-var store = new LyricsStore(data, sources.FetchFromSourcesAsync, app.Logger, from => stats.Count(day => Stats.Add(day.Served, from)));
+var store = new LyricsStore(data, (track, choice, priority, token) => sources.FetchFromSourcesAsync(track, choice, priority, token), app.Logger, from => stats.Count(day => Stats.Add(day.Served, from)));
 _ = store.PruneForeverAsync(app.Lifetime.ApplicationStopping);
 var pinyin = Pinyin.Load(Path.Combine(AppContext.BaseDirectory, "pinyin.txt"));
 var indic = Indic.Load(Path.Combine(AppContext.BaseDirectory, "indic.txt"));
@@ -54,7 +54,7 @@ app.MapGet("/health", () => "ok");
 // The picked lines for a song, as the plugin saves them; 404 when no source has synced lyrics, 502 when none answered.
 // No album: it changes what lrcmux answers but is not part of the saved song's key, so a wrong one sent on purpose would
 // fill everyone's copy of the song with another album's lyrics.
-app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? artist, double? duration, string? choice, CancellationToken token) =>
+app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? artist, double? duration, string? choice, string? priority, CancellationToken token) =>
 {
     if (!Valid(title, artist, duration))
     {
@@ -65,7 +65,12 @@ app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? ar
     stats.Count(day => day.Asked++);
     try
     {
-        var (lines, complete) = await store.GetAsync(track, LyricsChoices.Read(choice), token);
+        var providerPriority = LyricsChoices.ReadPriority(priority?.Split(','));
+        var (lines, complete) = await store.GetAsync(track, LyricsChoices.Read(choice), token, providerPriority);
+        if (providerPriority is not null)
+        {
+            response.Headers["X-Lyrics-Priority"] = providerPriority;
+        }
         if (!complete)
         {
             // Picked while a source did not answer: the plugin shows it but does not save it.
@@ -89,14 +94,14 @@ app.MapGet("/v1/lyrics", async (HttpResponse response, string? title, string? ar
 }).RequireRateLimiting("perUser");
 
 // A song a user marked as having wrong lyrics, for the owner to fix in overrides.json; nothing changes until then.
-app.MapPost("/v1/report", async (string? title, string? artist, double? duration, string? choice) =>
+app.MapPost("/v1/report", async (string? title, string? artist, double? duration, string? choice, string? priority) =>
 {
     if (!Valid(title, artist, duration))
     {
         return Results.BadRequest();
     }
 
-    var report = new Report(DateTimeOffset.UtcNow, title!, artist!, duration, LyricsChoices.Read(choice));
+    var report = new Report(DateTimeOffset.UtcNow, title!, artist!, duration, LyricsChoices.Read(choice), LyricsChoices.ReadPriority(priority?.Split(',')));
     if (!await reports.AddAsync(report))
     {
         return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);

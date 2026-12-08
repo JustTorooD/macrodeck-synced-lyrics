@@ -31,6 +31,18 @@ public static class LyricsChoices
     ];
 
     public static string Read(string? id) => All.Any(c => c.Id == id) ? id! : Auto;
+
+    public static readonly string[] DefaultPriority = [Lrclib, LrcRed, "deezer", "ytmusic", Unison, Netease, "kugou"];
+    public static readonly string[] ProviderIds = [.. All.Where(c => c.Id != Auto).Select(c => c.Id)];
+
+    public static string? ReadPriority(IEnumerable<string?>? ids)
+    {
+        if (ids is null) return null;
+        var selected = ids.Where(id => id is not null && ProviderIds.Contains(id, StringComparer.Ordinal)).Select(id => id!).Distinct(StringComparer.Ordinal).ToList();
+        if (selected.Count == 0) return null;
+        selected.AddRange(DefaultPriority.Where(id => !selected.Contains(id, StringComparer.Ordinal)));
+        return string.Join(",", selected);
+    }
 }
 
 /// <summary>Asks lrcmux (one request per source it searches) and lrclib, and checks each answer is this song.</summary>
@@ -151,21 +163,22 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     /// Lyrics from the chosen source, or the version most sources agree on. Empty when no source has synced lyrics;
     /// throws when every source failed to answer, so the caller can try again later.
     /// </summary>
-    public async Task<IReadOnlyList<LyricLine>> FetchAsync(Track track, string choice, CancellationToken token)
+    public async Task<IReadOnlyList<LyricLine>> FetchAsync(Track track, string choice, CancellationToken token, string? providerPriority = null)
     {
+        providerPriority = choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
         var cache = Cache;
-        if (cache is not null && await TryCacheAsync(() => cache.ReadAsync(track, choice, DateTimeOffset.Now, token)) is { Count: > 0 } saved)
+        if (cache is not null && await TryCacheAsync(() => cache.ReadAsync(track, choice, DateTimeOffset.Now, token, providerPriority)) is { Count: > 0 } saved)
         {
             return saved;
         }
 
-        var (lines, complete) = await FetchFromServerAsync(track, choice, token) ?? await FetchFromSourcesAsync(track, choice, token);
+        var (lines, complete) = await FetchFromServerAsync(track, choice, token, providerPriority) ?? await FetchFromSourcesAsync(track, choice, providerPriority, token);
         // "No synced lyrics" is not kept: a source may add them later. Nor is a pick made while a source did not answer.
         if (cache is not null && lines.Count > 0 && complete)
         {
             await TryCacheAsync(async () =>
             {
-                await cache.WriteAsync(track, choice, lines, DateTimeOffset.Now, token);
+                await cache.WriteAsync(track, choice, lines, DateTimeOffset.Now, token, providerPriority);
                 return lines;
             });
         }
@@ -191,7 +204,7 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     /// The server's lines, empty when it found none, or null when it did not answer, so the sources are asked. Not
     /// complete when the server picked them while a source did not answer.
     /// </summary>
-    private async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)?> FetchFromServerAsync(Track track, string choice, CancellationToken token)
+    private async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)?> FetchFromServerAsync(Track track, string choice, CancellationToken token, string? providerPriority)
     {
         if (Server is null)
         {
@@ -200,7 +213,12 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
 
         try
         {
-            using var response = await _server.GetAsync(ServerUri(Server, "v1/lyrics", track, choice), token);
+            using var response = await _server.GetAsync(ServerUri(Server, "v1/lyrics", track, choice, providerPriority), token);
+            if (providerPriority is not null && (!response.Headers.TryGetValues("X-Lyrics-Priority", out var applied) || applied.SingleOrDefault() != providerPriority))
+            {
+                return null;
+            }
+
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
                 return ([], true);
@@ -225,29 +243,33 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     /// Tells the lyrics server this song's lyrics are wrong, so they can be fixed for everyone, and forgets the saved
     /// ones so a fix shows the next time it plays. Throws when the server does not take the report.
     /// </summary>
-    public async Task ReportAsync(Track track, string choice, CancellationToken token)
+    public async Task ReportAsync(Track track, string choice, CancellationToken token, string? providerPriority = null)
     {
-        using var response = await _server.PostAsync(ServerUri(Server ?? DefaultServer, "v1/report", track, choice), null, token);
+        providerPriority = choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
+        using var response = await _server.PostAsync(ServerUri(Server ?? DefaultServer, "v1/report", track, choice, providerPriority), null, token);
         response.EnsureSuccessStatusCode();
         if (Cache is { } cache)
         {
             await TryCacheAsync(async () =>
             {
-                await cache.ForgetAsync(track, choice, token);
+                await cache.ForgetAsync(track, choice, token, providerPriority);
                 return null;
             });
         }
     }
 
-    private static Uri ServerUri(Uri server, string path, Track track, string choice) => new(server, FormattableString.Invariant(
-        $"{path}?title={Uri.EscapeDataString(track.Title)}&artist={Uri.EscapeDataString(track.Artist)}&duration={track.Duration.TotalSeconds:0.###}&choice={Uri.EscapeDataString(choice)}"));
+    private static Uri ServerUri(Uri server, string path, Track track, string choice, string? providerPriority = null) => new(server, FormattableString.Invariant(
+        $"{path}?title={Uri.EscapeDataString(track.Title)}&artist={Uri.EscapeDataString(track.Artist)}&duration={track.Duration.TotalSeconds:0.###}&choice={Uri.EscapeDataString(choice)}{(providerPriority is null ? "" : "&priority=" + Uri.EscapeDataString(providerPriority))}"));
 
     /// <summary>
     /// The sources' pick, as <see cref="FetchAsync"/> without the saved lyrics and the server. Not complete when a source
     /// did not answer: one blocked or down for a while must not decide what is saved for a month.
     /// </summary>
-    public async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> FetchFromSourcesAsync(Track track, string choice, CancellationToken token)
+    public Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> FetchFromSourcesAsync(Track track, string choice, CancellationToken token) => FetchFromSourcesAsync(track, choice, null, token);
+
+    public async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> FetchFromSourcesAsync(Track track, string choice, string? providerPriority, CancellationToken token)
     {
+        providerPriority = choice == LyricsChoices.Auto ? LyricsChoices.ReadPriority(providerPriority?.Split(',')) : null;
         string[] wanted = choice == LyricsChoices.Auto
             ? [.. LyricsChoices.Lrcmux, LyricsChoices.Lrclib, LyricsChoices.Unison, LyricsChoices.LrcRed, LyricsChoices.Netease]
             : [choice];
@@ -286,7 +308,7 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
             throw new HttpRequestException("No lyrics source could be reached.");
         }
 
-        var picked = Lyrics.Pick(candidates, await reference);
+        var picked = Lyrics.Pick(candidates, await reference, providerPriority?.Split(','));
         if (picked is not null)
         {
             Picked?.Invoke(picked.Source);
