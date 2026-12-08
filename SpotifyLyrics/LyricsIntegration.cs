@@ -809,11 +809,13 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // Each line starts one slot lower and slides up to its own slot; with reduced motion it appears in place.
     // The current line uses the main text colour and the lines around it the secondary one, both readable at full
     // strength, so the hierarchy never rests on fading text below the contrast minimum.
+    private static double SpacingForVisibleLines(int visibleLines) => visibleLines == 3 ? LineStep : 0.84 / visibleLines;
+
     private static UiTransform Line(UiSurface surface, Look look, string key, int slot, Func<LyricsFrame> frame, Func<LyricsFrame, LyricText> text, int visibleLines = 3)
     {
         var fadeRadius = slot <= 0 ? visibleLines / 2 : (visibleLines - 1) / 2;
         var densityScale = visibleLines switch { >= 8 => 0.7, >= 6 => 0.85, _ => 1.0 };
-        var lineStep = Math.Min(LineStep, 0.64 / (visibleLines / 2));
+        var lineStep = SpacingForVisibleLines(visibleLines);
         double Offset() => look.Still ? slot : slot + 1 - frame().Progress;
         var (mainRole, mainColour) = slot == 0
             ? (UiComponentTextRoles.Primary, look.Primary)

@@ -459,6 +459,16 @@ public sealed class Checks
             Eq(readLines.Invoke(null, [three.RootElement]), 3);
             Eq(readLines.Invoke(null, [seven.RootElement]), 7);
             Eq(readLines.Invoke(null, [nine.RootElement]), 9);
+
+            var spacing = typeof(LyricsIntegration).GetMethod("SpacingForVisibleLines", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            var previousStep = double.MaxValue;
+            for (var count = 3; count <= 9; count++)
+            {
+                var step = (double)spacing.Invoke(null, [count])!;
+                Eq(step < previousStep, true);
+                Eq(step * (count / 2) <= 0.42 + 0.000001, true);
+                previousStep = step;
+            }
         }
 
         // What the widget sends must pass Macro Deck's own message checks: at most 32 levels deep, and each update well under
