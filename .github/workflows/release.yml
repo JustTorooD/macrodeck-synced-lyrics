@@ -14,7 +14,6 @@ jobs:
       version: ${{ github.event.release.tag_name }}
       source: 'SpotifyLyrics'
       changelog: ${{ github.event.release.body }}
-      # No build-per-platform: with one platform its merge step finds no package (v1, 2026-12-03).
-      # The Linux runner builds the Windows target instead, through EnableWindowsTargeting in the csproj.
+      # Both declared targets cross-publish from the Linux runner; no platform matrix is needed.
       # Pinned to the SDK version: the default picked 3.0.0-beta.11, which the Platform refuses.
       cli-version: '3.1.0'

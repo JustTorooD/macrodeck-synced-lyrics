@@ -18,7 +18,7 @@ SpotifyLyrics/
   Romanization.cs         the Romanization setting: readings, and Korean, Cyrillic, Hindi, Punjabi by rule
   LyricsCache.cs          saved lyrics in the plugin's data directory
   LyricsVariables.cs      the synced_lyrics_* variables
-  Playback.cs, Spotify.cs the song sources: Windows media controls, Spotify Web API
+  Playback.cs, SpicetifyPlayback.cs, Spotify.cs the song sources: Windows media controls, SpicetifyDeck's local bridge, and Spotify Web API
 SpotifyLyrics.Tests/
   Checks.cs               one NUnit test that runs every check, including the update size limit; it also compiles
                           LyricsServer/LyricsStore.cs to check what the server saves

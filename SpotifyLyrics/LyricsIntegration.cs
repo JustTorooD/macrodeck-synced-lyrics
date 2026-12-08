@@ -56,6 +56,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string SongSourceKey = "songSource";
     private const string LyricsSourceKey = "lyricsSource";
     private const string ClientIdKey = "spotifyClientId";
+    private const string SpicetifyPortKey = "spicetifyBridgePort";
     private const string ReduceMotionKey = "reduceMotion";
     private const string WordSyncKey = "wordSync";
     private const string TextColorKey = "textColor";
@@ -124,7 +125,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 DataSchema: """
                     {"type":"object","properties":{
                       "backgroundColor":{"type":"string"},"border":{"type":"object"},
-                      "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},
+                      "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},"spicetifyBridgePort":{"type":"number"},
                       "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},
                       "lyricsDelay":{"type":"number"},"romanize":{"type":"boolean"},"animation":{"type":"string"},"flows":{"type":"array"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
                     """,
@@ -237,6 +238,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private LyricsEngine EngineFor(JsonElement data)
     {
         var song = SongSources.Read(ReadString(data, SongSourceKey));
+        var bridgePort = ReadSpicetifyPort(data);
         var choice = LyricsChoices.Read(ReadString(data, LyricsSourceKey));
         var delay = ReadDelay(data);
         var romanize = ReadBool(data, RomanizeKey, false);
@@ -244,7 +246,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         lock (_enginesGate)
         {
             // The delay is part of the key: widgets set to different delays cannot share one timing.
-            var key = FormattableString.Invariant($"{song}|{choice}|{delay}|{romanize}|{animation}");
+            var key = FormattableString.Invariant($"{song}|{bridgePort}|{choice}|{delay}|{romanize}|{animation}");
 
             // Every delay tried makes an engine; ones no widget uses any more would pile up until Macro Deck closes.
             foreach (var (oldKey, old) in _engines.Where(e => e.Key != key && e.Value != _lastEngine && e.Value.Idle).ToList())
@@ -259,7 +261,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
 
             if (!_engines.TryGetValue(key, out var engine))
             {
-                IPlaybackSource source = song == SongSources.Spotify ? _spotify : _windows;
+                IPlaybackSource source = song switch
+                {
+                    SongSources.Spotify => _spotify,
+                    SongSources.Spicetify => new SpicetifyPlayback(bridgePort),
+                    _ => _windows,
+                };
                 _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables, romanize, animation);
             }
 
@@ -278,6 +285,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     {
         var data = UiWidgetSurface.Data(surface);
         var song = new UiState<string>(SongSources.Read(ReadString(data, SongSourceKey)));
+        var bridgePort = new UiState<double>(ReadSpicetifyPort(data));
         var choice = new UiState<string>(LyricsChoices.Read(ReadString(data, LyricsSourceKey)));
         var clientId = new UiState<string>(ReadString(data, ClientIdKey) ?? "");
         var status = new UiState<string>(_account.IsConnected ? "Connected to Spotify." : "Not connected.");
@@ -309,11 +317,49 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         Key = SongSourceKey,
                         Label = "Song source",
                         Options = UiValue.Of<IReadOnlyList<UiOption>>(
+#if WINDOWS
                         [
                             UiOption.Of(SongSources.Pc, LocalizedText.FromLiteral("Spotify app on this PC")),
                             UiOption.Of(SongSources.Spotify, LocalizedText.FromLiteral("Spotify account, any device")),
-                        ]),
+                            UiOption.Of(SongSources.Spicetify, LocalizedText.FromLiteral("SpicetifyDeck bridge")),
+                        ]
+#else
+                        [
+                            UiOption.Of(SongSources.Spotify, LocalizedText.FromLiteral("Spotify account, any device")),
+                            UiOption.Of(SongSources.Spicetify, LocalizedText.FromLiteral("SpicetifyDeck bridge")),
+                        ]
+#endif
+                        ),
                         Binding = Bind.To(song),
+                    },
+                    new UiWhen
+                    {
+                        Key = "spicetifyBridgeSetup",
+                        Condition = () => song.Value == SongSources.Spicetify,
+                        Content = () => new UiConfigStack
+                        {
+                            Key = "spicetifyBridge",
+                            Children =
+                            [
+                                new UiProse
+                                {
+                                    Key = "spicetifyBridgeHelp",
+                                    Text = "Requires SpicetifyDeck 2.0.4 or later in Macro Deck, with its Spicetify bridge installed and Spotify restarted. "
+                                        + "This reads local Spotify playback without a Spotify developer app or account login. The default port and the next nine ports are checked.",
+                                },
+                                new UiNumberInput
+                                {
+                                    Key = SpicetifyPortKey,
+                                    Label = "SpicetifyDeck bridge port",
+                                    Description = "The bridge's configured starting port. Usually 8975.",
+                                    Min = UiValue.Of(1.0),
+                                    Max = UiValue.Of(65535.0),
+                                    Step = UiValue.Of(1.0),
+                                    ShowSlider = UiValue.Of(false),
+                                    Binding = Bind.To(bridgePort),
+                                },
+                            ],
+                        },
                     },
                     new UiWhen
                     {
@@ -545,6 +591,14 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         data.ValueKind == JsonValueKind.Object && data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    private static int ReadSpicetifyPort(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object
+        && data.TryGetProperty(SpicetifyPortKey, out var value)
+        && value.TryGetInt32(out var port)
+        && port is > 0 and <= 65535
+            ? port
+            : 8975;
 
     /// <summary>
     /// How the tile draws its text and motion. Null colours mean the theme's own text roles, which stay readable on

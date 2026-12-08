@@ -4,9 +4,8 @@
     <PropertyGroup>
         <IsPackable>false</IsPackable>
         <IsTestProject>true</IsTestProject>
-        <!-- The plugin's own framework, to build its widget and check what it sends. -->
-        <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
-        <EnableWindowsTargeting>true</EnableWindowsTargeting>
+        <!-- Test the portable target; the Windows-only playback implementation is isolated by TFM. -->
+        <TargetFramework>net10.0</TargetFramework>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
     </PropertyGroup>

@@ -72,10 +72,16 @@ sources itself.
 
 Set in the widget's **Song source** setting:
 
-- **Spotify app on this PC** (default): read from the media controls Windows shows for Spotify. Most precise timing.
+- **Spotify app on this PC** (Windows default): read from the media controls Windows shows for Spotify. Most precise timing.
 - **Spotify account, any device**: follows Spotify on your phone or a speaker too, through Spotify's Web API.
   Spotify is asked once a second. Half way through each song the plugin also reads your queue once and loads the next
   song's lyrics, so they show the moment it starts.
+- **SpicetifyDeck bridge**: reads local Spotify playback from the SpicetifyDeck plugin on this computer. It does not
+  need a Spotify developer app or account login. Install SpicetifyDeck 2.0.4 or later, install its Spicetify bridge,
+  restart Spotify, then select this source. The bridge port defaults to 8975; the plugin checks the next nine ports too.
+
+The Windows media-controls source is available only on Windows. On Linux, choose **Spotify account, any device** or
+**SpicetifyDeck bridge**.
 
 ### Setting up the Spotify account option
 
@@ -98,7 +104,8 @@ From the [Macro Deck Store](https://macro-deck.app/store/com.justtorood.synced-l
 
 Then add the **Synced Lyrics for Spotify** widget and make it at least **2 columns wide**.
 
-Requires Macro Deck 3.1.0 or later and the .NET 10 runtime (Windows).
+Requires Macro Deck 3.1.0 or later and the .NET 10 runtime. The Linux build targets x64 Linux; the Windows build
+continues to target x64 Windows.
 
 ## Privacy
 
@@ -109,7 +116,8 @@ LRCLIB has nothing under those names, the server asks musicbrainz.org for the so
 same server, which keeps them until the song is fixed. When the server does not answer, the title, artist, album and
 length are sent to lrcmux.dev, lrclib.net, lrc.red, unison.boidu.dev and music.163.com directly. Nothing about you or
 your account is sent to any of them. With the Spotify account option, the plugin talks to Spotify with your login, only
-to read what is playing and what is queued next. Saved lyrics stay in the plugin's own Macro Deck storage on your PC.
+to read what is playing and what is queued next. With SpicetifyDeck, it reads playback from a loopback-only endpoint
+on this PC; it does not read your Spotify credentials. Saved lyrics stay in the plugin's own Macro Deck storage on your PC.
 
 ## Lyrics server
 
@@ -133,12 +141,13 @@ v3, `indic.txt` CC BY-SA 4.0.
 With the [.NET 10 SDK](https://dotnet.microsoft.com/download) and the Macro Deck plugin CLI
 (`dotnet tool install --global MacroDeck.Plugin.Cli --version 3.1.0`):
 
-```powershell
+```sh
 dotnet test macrodeck-synced-lyrics.slnx
 ```
 
-```powershell
-cd SpotifyLyrics; macrodeck-plugin build --output dist
+```sh
+cd SpotifyLyrics
+macrodeck-plugin build --output dist
 ```
 
 The package lands in `SpotifyLyrics/dist`. Design choices and their reasons are in [DESIGN.md](DESIGN.md).

@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Logging;
+#if WINDOWS
 using Windows.Media.Control;
+#endif
 
 namespace SpotifyLyrics;
 
@@ -23,11 +25,20 @@ public static class SongSources
 {
     public const string Pc = "pc";
     public const string Spotify = "spotify";
+    public const string Spicetify = "spicetify";
 
-    public static string Read(string? id) => id == Spotify ? Spotify : Pc;
+    public static string Read(string? id)
+    {
+#if WINDOWS
+        return id == Spotify ? Spotify : id == Spicetify ? Spicetify : Pc;
+#else
+        return id == Spicetify ? Spicetify : Spotify;
+#endif
+    }
 }
 
 /// <summary>The Spotify app on this PC, through the media controls Windows shows for it.</summary>
+#if WINDOWS
 public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
 {
     // The song's details are a call to another process; the engine reads playback every frame, the details change
@@ -145,3 +156,18 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
         }
     }
 }
+#else
+public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
+{
+    public string? Problem => "Local Spotify playback is available on Windows. Choose Spotify account on Linux.";
+
+    public Track? Next => null;
+
+    public Task<Playback?> ReadAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        logger.LogDebug("Windows media controls are unavailable on this platform");
+        return Task.FromResult<Playback?>(null);
+    }
+}
+#endif
