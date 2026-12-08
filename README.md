@@ -23,7 +23,7 @@ the previous, current and next line, sliding up as the song goes on. Choose thre
   Text switches to white or black, whichever stays readable on the colour you pick, or uses the **text colour** you set.
 - **Font, font size and text align** (left, centre or right) come from the same panel.
 - **Lyrics delay** moves the lyrics up to 5 seconds later or earlier, for a player or speaker that lags.
-- **Visible lyric lines** shows three lines by default, or five with another line before and after the current one.
+- **Visible lyric lines** shows 3, 5, 7 or 9 centred lines. More lines use smaller text and tighter spacing.
 - **Reduce motion** in the same panel turns off the sliding, zooming, turning and word growth.
 - **Animation** in the same panel sets how much the widget moves. Smooth is the full animation; Balanced sends about half the updates; Light only changes the tile when a line changes or a word lights up, without sliding or growing, for when a game or another heavy app makes the lyrics lag.
 - **Romanization** shows Japanese lines in romaji and Chinese in pinyin, in place of the original, and spells out Korean,

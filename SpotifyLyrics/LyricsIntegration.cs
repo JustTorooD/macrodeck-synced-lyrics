@@ -471,9 +471,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {
                         Key = VisibleLinesKey,
                         Label = "Visible lyric lines",
-                        Description = "3 shows one line before and after the current line. 5 adds another line on each side.",
+                        Description = "Choose 3, 5, 7 or 9 centred lines. More lines use smaller text and tighter spacing.",
                         Min = UiValue.Of(3.0),
-                        Max = UiValue.Of(5.0),
+                        Max = UiValue.Of(9.0),
                         Step = UiValue.Of(2.0),
                         ShowSlider = UiValue.Of(true),
                         Binding = Bind.To(visibleLines),
@@ -640,9 +640,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private static int ReadVisibleLines(JsonElement data) =>
         data.ValueKind == JsonValueKind.Object
         && data.TryGetProperty(VisibleLinesKey, out var value)
-        && value.TryGetInt32(out var lines)
-        && lines >= 5
-            ? 5
+        && value.TryGetDouble(out var lines)
+        && double.IsFinite(lines)
+            ? lines >= 9 ? 9 : lines >= 7 ? 7 : lines >= 5 ? 5 : 3
             : 3;
 
     /// <summary>
@@ -688,7 +688,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             Scale: ScaleFor(appearance.FontSize),
             Align: AlignFor(appearance.TextAlign));
         // Keys along the lyrics are one or two letters: every update names a node by its whole path of keys, and a line
-        // drawn word by word has a node for each word in each of its five layouts.
+        // drawn word by word has a node for each word in each text layout.
         var root = Root(surface, frame, look, visibleLines) with { Fill = true };
         return background is { Length: > 0 }
             ? new UiStack { Key = "b", Background = UiValue.Of(background), Children = [root] }
@@ -732,12 +732,15 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     // Macro Deck receives, which may be at most 32 levels deep, and a line drawn word by word is deep.
                     Children =
                     [
-                        Line(surface, look, "e", -3, frame, f => visibleLines >= 5 ? f.Earlier : LyricText.Empty),
-                        Line(surface, look, "o", -2, frame, f => f.Outgoing),
-                        Line(surface, look, "p", -1, frame, f => f.Previous),
-                        Line(surface, look, "c", 0, frame, f => f.Current),
-                        Line(surface, look, "n", 1, frame, f => f.Next),
-                        Line(surface, look, "l", 2, frame, f => visibleLines >= 5 ? f.Later : LyricText.Empty),
+                        Line(surface, look, "x", -4, frame, f => visibleLines >= 9 ? f.Earlier2 : LyricText.Empty, visibleLines),
+                        Line(surface, look, "e", -3, frame, f => visibleLines >= 7 ? f.Earlier : LyricText.Empty, visibleLines),
+                        Line(surface, look, "o", -2, frame, f => visibleLines >= 5 ? f.Outgoing : LyricText.Empty, visibleLines),
+                        Line(surface, look, "p", -1, frame, f => f.Previous, visibleLines),
+                        Line(surface, look, "c", 0, frame, f => f.Current, visibleLines),
+                        Line(surface, look, "n", 1, frame, f => f.Next, visibleLines),
+                        Line(surface, look, "l", 2, frame, f => visibleLines >= 5 ? f.Later : LyricText.Empty, visibleLines),
+                        Line(surface, look, "u", 3, frame, f => visibleLines >= 7 ? f.Later2 : LyricText.Empty, visibleLines),
+                        Line(surface, look, "v", 4, frame, f => visibleLines >= 9 ? f.Later3 : LyricText.Empty, visibleLines),
                         Logo(frame, look),
                     ],
                 },
@@ -806,20 +809,32 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // Each line starts one slot lower and slides up to its own slot; with reduced motion it appears in place.
     // The current line uses the main text colour and the lines around it the secondary one, both readable at full
     // strength, so the hierarchy never rests on fading text below the contrast minimum.
-    private static UiTransform Line(UiSurface surface, Look look, string key, int slot, Func<LyricsFrame> frame, Func<LyricsFrame, LyricText> text)
+    private static UiTransform Line(UiSurface surface, Look look, string key, int slot, Func<LyricsFrame> frame, Func<LyricsFrame, LyricText> text, int visibleLines = 3)
     {
+        var radius = (visibleLines - 1) / 2.0;
+        var densityScale = visibleLines switch { >= 9 => 0.7, >= 7 => 0.85, _ => 1.0 };
+        var lineStep = Math.Min(LineStep, 1.28 / (visibleLines - 1));
         double Offset() => look.Still ? slot : slot + 1 - frame().Progress;
         var (mainRole, mainColour) = slot == 0
             ? (UiComponentTextRoles.Primary, look.Primary)
             : (UiComponentTextRoles.Secondary, look.Secondary);
 
+        UiStack[] textLayouts = visibleLines switch
+        {
+            >= 9 when slot == 0 => [Text("m", 0.085 * look.Scale, 3, 3), Text("s", 0.065 * look.Scale, 4, 4)],
+            >= 9 => [Text("s", 0.055 * look.Scale, 4, 4)],
+            >= 7 when slot == 0 => [Text("l1", 0.11 * look.Scale, 2, 1), Text("m", 0.085 * look.Scale, 3, 3), Text("s", 0.065 * look.Scale, 4, 4)],
+            >= 7 => [Text("s", 0.06 * look.Scale, 4, 4)],
+            _ => [Text("l1", 0.11 * look.Scale, 2, 1), Text("l2", 0.11 * look.Scale, 2, 2),
+                Text("m2", 0.085 * look.Scale, 2, 2), Text("m", 0.085 * look.Scale, 3, 3), Text("s", 0.065 * look.Scale, 4, 4)],
+        };
         return new UiTransform
         {
             Key = key,
             // Every line also lifts away while the logo takes its place.
-            OffsetY = UiValue.From(() => (Offset() * LineStep) - (look.Still ? 0 : 0.15 * Ease(frame().Logo))),
+            OffsetY = UiValue.From(() => (Offset() * lineStep) - (look.Still ? 0 : 0.15 * Ease(frame().Logo))),
             // Neighbours at 75% size: the current line stands out by size as well as colour.
-            Zoom = UiValue.From(() => 1 - (0.25 * Math.Min(1, Math.Abs(Offset())))),
+            Zoom = UiValue.From(() => densityScale * (1 - (0.25 * Math.Min(1, Math.Abs(Offset()))))),
             // Lyrics lined up on one side shrink towards that side, so the lines keep one edge.
             OriginX = look.Align == UiComponentAlignments.Start ? UiValue.Of(0.0)
                 : look.Align == UiComponentAlignments.End ? UiValue.Of(1.0) : UiValue.None<double>(),
@@ -829,7 +844,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = "f",
                     // And fades away with the lift.
-                    Opacity = UiValue.From(() => Fade(Math.Abs(Offset())) * (1 - Ease(frame().Logo))),
+                    Opacity = UiValue.From(() => Fade(Math.Abs(Offset()), radius) * (1 - Ease(frame().Logo))),
                     // Wrapped text does not shrink, so the first layout that needs no ellipsis is drawn.
                     Child = new UiFirstFit
                     {
@@ -839,11 +854,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         // A line drawn word by word cannot wrap, so it is split into rows: one row at the large size first.
                         // Rows are split evenly, so a size gets its two-row layout before three rows: three rows of a
                         // line that fits in two left a word alone in the middle and pushed into the next line.
-                        Children =
-                        [
-                            Text("l1", 0.11 * look.Scale, 2, 1), Text("l2", 0.11 * look.Scale, 2, 2),
-                            Text("m2", 0.085 * look.Scale, 2, 2), Text("m", 0.085 * look.Scale, 3, 3), Text("s", 0.065 * look.Scale, 4, 4),
-                        ],
+                        Children = [.. textLayouts],
                     },
                 },
             ],
@@ -1051,7 +1062,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     }
 
     // Full strength up to one slot away; only a line leaving or arriving beyond that fades.
-    private static double Fade(double distance) => distance <= 1 ? 1 : Math.Max(0, 2 - distance);
+    private static double Fade(double distance, double radius) => distance <= radius ? 1 : Math.Max(0, radius + 1 - distance);
 
     /// <summary>The device that pressed the latest button, so a link opens in that device's browser.</summary>
     private sealed class OriginHolder

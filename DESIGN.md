@@ -78,4 +78,4 @@ In automatic mode, optional provider priority breaks ties after source agreement
 ## Layout (rhythm 1: one fixed composition)
 
 - At least 2 columns wide; a narrower tile says so instead of squeezing the lyrics. Requested ("2 spaces").
-- Lines sit 0.32 of the tile's height apart: three lines with room for a two-line wrap each.
+- Three and five lines use the normal spacing. Seven and nine reduce the spacing and text together so every line stays within the tile.

@@ -24,8 +24,8 @@ public sealed class Checks
         var l = Lyrics.Parse("[ar:X]\n[00:10.50]one (hey)\r\n[00:20.00][01:05.25]two\n[00:30.00]\nplain");
         Eq(l.Count, 4);
         Eq(l[2].Text, T(Lyrics.Instrumental));
-        Eq(Lyrics.FrameAt(l, 0), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), 1) { Later = T("two") });
-        Eq(Lyrics.FrameAt(l, 15), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two"), 1) { Later = T(Lyrics.Instrumental) });
+        Eq(Lyrics.FrameAt(l, 0), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), 1) { Later = T("two"), Later2 = T(Lyrics.Instrumental), Later3 = T("two") });
+        Eq(Lyrics.FrameAt(l, 15), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two"), 1) { Later = T(Lyrics.Instrumental), Later2 = T("two") });
         Eq(Lyrics.FrameAt(l, 20).Progress, 0.0);
         Eq(Lyrics.FrameAt(l, 99).Outgoing, T("two"));
 
@@ -442,12 +442,25 @@ public sealed class Checks
             }
         }
 
+        // Macro Deck binds this setting as a double, so persisted 5.0 must enable the extra lyric rows.
+        {
+            var readLines = typeof(LyricsIntegration).GetMethod("ReadVisibleLines", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            using var five = System.Text.Json.JsonDocument.Parse("""{"visibleLines":5.0}""");
+            using var three = System.Text.Json.JsonDocument.Parse("""{"visibleLines":3.0}""");
+            using var seven = System.Text.Json.JsonDocument.Parse("""{"visibleLines":7.0}""");
+            using var nine = System.Text.Json.JsonDocument.Parse("""{"visibleLines":9.0}""");
+            Eq(readLines.Invoke(null, [five.RootElement]), 5);
+            Eq(readLines.Invoke(null, [three.RootElement]), 3);
+            Eq(readLines.Invoke(null, [seven.RootElement]), 7);
+            Eq(readLines.Invoke(null, [nine.RootElement]), 9);
+        }
+
         // What the widget sends must pass Macro Deck's own message checks: at most 32 levels deep, and each update well under
         // the 64 KB limit ("session.ping" is any type the reader knows; it checks every message alike). A new line of sixteen long words (Lyrics.MaxWordsByWord) with eight ad-lib words (Lyrics.MaxAdLibWordsByWord), in a picked font and colour, is the largest.
         {
             var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
             var surface = System.Text.Json.JsonSerializer.Deserialize<MacroDeck.Ui.Model.Surfaces.UiSurface>(
-                """{"kind":"widget","sessionMode":"shared","attributes":{"widgetType":"x","data":{"fontFaceId":"arial-400-5-oblique","textColor":"#22c55e","backgroundColor":"transparent","fontSize":21}}}""",
+                """{"kind":"widget","sessionMode":"shared","attributes":{"widgetType":"x","data":{"fontFaceId":"arial-400-5-oblique","textColor":"#22c55e","backgroundColor":"transparent","fontSize":21,"visibleLines":9.0}}}""",
                 options)!;
             IReadOnlyList<LyricWord> Each(string text, double at) => [.. text.Split(' ').Select((w, i) => new LyricWord(at + (i * 0.3), at + (i * 0.3) + 0.3, w))];
             LyricText Timed(string text, double at) => new(text, "", Each(text, at));
@@ -456,7 +469,7 @@ public sealed class Checks
             var longest = Timed("everything everybody wanted somewhere tonight beautiful remember forever together whatever happened yesterday wonderful understand everywhere celebrate", 8)
                 with { AdLib = adLibs, AdLibWords = Each(adLibs, 8.1) };
             var shorter = Timed("I've been on my own for long enough", 0);
-            var state = new MacroDeck.Ui.Runtime.UiState<LyricsFrame>(new(LyricText.Empty, LyricText.Empty, shorter, longest, 1, Clock: 0.5));
+            var state = new MacroDeck.Ui.Runtime.UiState<LyricsFrame>(new(longest, longest, longest, longest, 1, Clock: 0.5) { Earlier = longest, Earlier2 = longest, Later = longest, Later2 = longest, Later3 = longest });
             var tile = typeof(LyricsIntegration).GetMethod("Tile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
                 .Invoke(null, [surface, (Func<LyricsFrame>)(() => state.Value)])!;
             using var view = new MacroDeck.Ui.Runtime.UiView(surface, (MacroDeck.Ui.Dsl.UiElement)tile);
@@ -483,7 +496,7 @@ public sealed class Checks
                 var bytes = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeWriter.WriteToUtf8Bytes(envelope);
                 var read = MacroDeck.Plugin.Protocol.Envelope.ProtocolEnvelopeReader.Read(bytes);
                 Eq(read.Succeeded ? "" : read.Error?.ToString(), "");
-                // 62 KB: the five layouts put this worst case near 60 KB, and 2 KB stay spare under the hard limit.
+                // Keep the worst case below 62 KB, leaving 2 KB spare under the hard limit.
                 Eq(bytes.Length < 62 * 1024, true);
             }
         }

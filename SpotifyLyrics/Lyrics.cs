@@ -33,9 +33,12 @@ public sealed record LyricsCandidate(string Source, IReadOnlyList<LyricLine> Lin
 /// </summary>
 public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricText Current, LyricText Next, double Progress, double Logo = 0, double Clock = -1)
 {
-    /// <summary>The additional lines shown when the widget is set to display five lines.</summary>
+    /// <summary>The additional lines around the current line, through four lines on either side.</summary>
     public LyricText Earlier { get; init; } = LyricText.Empty;
+    public LyricText Earlier2 { get; init; } = LyricText.Empty;
     public LyricText Later { get; init; } = LyricText.Empty;
+    public LyricText Later2 { get; init; } = LyricText.Empty;
+    public LyricText Later3 { get; init; } = LyricText.Empty;
 
     public const double LogoSeconds = 0.6;
 
@@ -813,7 +816,10 @@ public static partial class Lyrics
         return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), eased, Clock: clock)
         {
             Earlier = At(index - 3),
+            Earlier2 = At(index - 4),
             Later = At(index + 2),
+            Later2 = At(index + 3),
+            Later3 = At(index + 4),
         };
 
         // The slot just before the first line is the intro.
