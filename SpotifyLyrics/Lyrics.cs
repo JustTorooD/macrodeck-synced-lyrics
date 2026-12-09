@@ -58,6 +58,10 @@ public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricTe
 public static partial class Lyrics
 {
     public const double SlideSeconds = 0.6;
+
+    // A line starts sliding in this much before its time, so it has mostly settled when it is sung, as in Spotify's
+    // own lyrics. Words still light at their own times.
+    public const double LineLeadSeconds = 0.25;
     public const string Instrumental = "♪";
 
     // How long a sung word takes to grow, and to settle back after its end (see DESIGN.md, Motion).
@@ -792,13 +796,14 @@ public static partial class Lyrics
 
     public static LyricsFrame FrameAt(IReadOnlyList<LyricLine> lines, double seconds)
     {
+        var lineSeconds = seconds + LineLeadSeconds;
         var index = -1;
-        while (index + 1 < lines.Count && lines[index + 1].Time <= seconds)
+        while (index + 1 < lines.Count && lines[index + 1].Time <= lineSeconds)
         {
             index++;
         }
 
-        var t = index < 0 ? 1 : Math.Clamp((seconds - lines[index].Time) / SlideSeconds, 0, 1);
+        var t = index < 0 ? 1 : Math.Clamp((lineSeconds - lines[index].Time) / SlideSeconds, 0, 1);
         var eased = 1 - Math.Pow(1 - t, 3);
         // The song's position only while a word of this line is still growing or settling, so a finished line stops sending updates.
         LyricWord[] timed = index >= 0 ? [.. lines[index].Text.Words ?? [], .. lines[index].Text.AdLibWords ?? []] : Array.Empty<LyricWord>();

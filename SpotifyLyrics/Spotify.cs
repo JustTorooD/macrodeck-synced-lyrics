@@ -27,6 +27,9 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
     private string? _accessToken;
     private DateTimeOffset _accessExpires;
 
+    // Set while a login waits: the address pasted from a browser on another device ends it like the callback would.
+    private TaskCompletionSource<Dictionary<string, string>?>? _pasted;
+
     private sealed record Login(string ClientId, string RefreshToken);
 
     public bool IsConnected => _login is not null;
@@ -74,17 +77,21 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
                 return $"Port {CallbackPort} on this PC is in use, so Spotify cannot answer. Close what uses it and try again.";
             }
 
+            var pasted = new TaskCompletionSource<Dictionary<string, string>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pasted = pasted;
             if (!await openUrl(url))
             {
                 return "Could not open the browser. Press Connect from the Macro Deck app on this PC.";
             }
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromMinutes(3));
-            var query = await WaitForCallbackAsync(listener, timeout.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            var callback = WaitForCallbackAsync(listener, timeout.Token);
+            var query = await Task.WhenAny(callback, pasted.Task) == pasted.Task ? pasted.Task.Result : await callback;
+            await timeout.CancelAsync();
             if (query is null)
             {
-                return "Spotify did not answer within 3 minutes. Try again.";
+                return "Spotify did not answer within 5 minutes. Try again.";
             }
 
             if (query.GetValueOrDefault("state") != state)
@@ -123,8 +130,29 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
         }
         finally
         {
+            _pasted = null;
             _loginGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Ends a waiting login with the address a browser on another device was sent to: there, Spotify's answer
+    /// goes to that device's own 127.0.0.1 and never reaches this PC. Returns a message for the settings panel.
+    /// </summary>
+    public string Paste(string address)
+    {
+        if (_pasted is not { } waiting)
+        {
+            return "Press Connect Spotify first, then paste the address the browser ends on.";
+        }
+
+        if (!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) || uri.AbsolutePath != "/callback")
+        {
+            return "That is not the address Spotify sent the browser to. Copy the whole address from its address bar.";
+        }
+
+        waiting.TrySetResult(Query(uri.Query));
+        return "Finishing the login.";
     }
 
     public async Task DisconnectAsync(CancellationToken token)
@@ -280,10 +308,7 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
                 if (target.StartsWith("/callback", StringComparison.Ordinal))
                 {
                     var question = target.IndexOf('?');
-                    return (question < 0 ? "" : target[(question + 1)..])
-                        .Split('&', StringSplitOptions.RemoveEmptyEntries)
-                        .Select(pair => pair.Split('=', 2))
-                        .ToDictionary(p => Uri.UnescapeDataString(p[0]), p => p.Length > 1 ? Uri.UnescapeDataString(p[1]) : "");
+                    return Query(question < 0 ? "" : target[question..]);
                 }
             }
         }
@@ -292,6 +317,13 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
             return null;
         }
     }
+
+    private static Dictionary<string, string> Query(string query) =>
+        query.TrimStart('?')
+            .Split('&', StringSplitOptions.RemoveEmptyEntries)
+            .Select(pair => pair.Split('=', 2))
+            .GroupBy(p => Uri.UnescapeDataString(p[0]))
+            .ToDictionary(g => g.Key, g => g.First() is { Length: > 1 } p ? Uri.UnescapeDataString(p[1]) : "");
 
     private static string RandomText(int length)
     {

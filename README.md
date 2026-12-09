@@ -72,18 +72,36 @@ sources itself.
 
 Set in the widget's **Song source** setting:
 
-- **Spotify app on this PC** (default): read from the media controls Windows shows for Spotify. Most precise timing.
+- **Spotify app on this PC** (default): on Windows, read from the media controls Windows shows for Spotify. On
+  Linux, read over MPRIS with `gdbus` (part of GLib, on nearly every desktop) once a second; Spotify's Linux app
+  often reports no position, so the plugin counts from the song's start and misses seeks. Use Spicetify for exact
+  timing there.
 - **Spotify account, any device**: follows Spotify on your phone or a speaker too, through Spotify's Web API.
   Spotify is asked once a second. Half way through each song the plugin also reads your queue once and loads the next
   song's lyrics, so they show the moment it starts.
+- **Spotify app with Spicetify**: the Spotify app on this PC reports the song itself through a small
+  [Spicetify](https://spicetify.app) extension, to the millisecond, including seeks and the song queued next. Works on
+  Windows and Linux.
+
+### Setting up the Spicetify option
+
+1. Install [Spicetify](https://spicetify.app/docs/getting-started).
+2. Copy [`spicetify/synced-lyrics.js`](spicetify/synced-lyrics.js) to Spicetify's `Extensions` folder:
+   `%appdata%\spicetify\Extensions` on Windows, `~/.config/spicetify/Extensions` on Linux.
+3. Run `spicetify config extensions synced-lyrics.js`, then `spicetify apply`.
+
+The extension connects only to `ws://127.0.0.1:43220` on the same PC. The plugin accepts it only from the Spotify app
+and from programs on the PC, never from a web page. To remove it, run `spicetify config extensions synced-lyrics.js-`
+and `spicetify apply`.
 
 ### Setting up the Spotify account option
 
 1. At [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard), create an app.
 2. Add the Redirect URI `http://127.0.0.1:43219/callback` exactly, and tick **Web API**.
 3. Paste the app's **Client ID** in the widget's settings.
-4. With the settings panel open, press **Connect Spotify** from the Macro Deck app on the same PC, and allow access
-   in the browser.
+4. With the settings panel open, press **Connect Spotify** and allow access in the browser. From another device,
+   that browser then shows an error page, since `127.0.0.1` there is the device itself: copy the page's whole address
+   into **Address from the browser** and press **Finish login**.
 
 The login uses PKCE, so no client secret is needed. The plugin only asks to read what is playing and what is queued
 next, and keeps a refresh token in its own Macro Deck storage. **Disconnect** deletes it.
@@ -98,7 +116,7 @@ From the [Macro Deck Store](https://macro-deck.app/store/com.justtorood.synced-l
 
 Then add the **Synced Lyrics for Spotify** widget and make it at least **2 columns wide**.
 
-Requires Macro Deck 3.1.0 or later and the .NET 10 runtime (Windows).
+Requires Macro Deck 3.1.0 or later and the .NET 10 runtime, on Windows or Linux (x64).
 
 ## Privacy
 
@@ -109,7 +127,8 @@ LRCLIB has nothing under those names, the server asks musicbrainz.org for the so
 same server, which keeps them until the song is fixed. When the server does not answer, the title, artist, album and
 length are sent to lrcmux.dev, lrclib.net, lrc.red, unison.boidu.dev and music.163.com directly. Nothing about you or
 your account is sent to any of them. With the Spotify account option, the plugin talks to Spotify with your login, only
-to read what is playing and what is queued next. Saved lyrics stay in the plugin's own Macro Deck storage on your PC.
+to read what is playing and what is queued next. With the Spicetify option, the extension sends the song only to the
+plugin on the same PC. Saved lyrics stay in the plugin's own Macro Deck storage on your PC.
 
 ## Lyrics server
 

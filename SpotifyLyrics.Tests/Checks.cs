@@ -26,7 +26,11 @@ public sealed class Checks
         Eq(l[2].Text, T(Lyrics.Instrumental));
         Eq(Lyrics.FrameAt(l, 0), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), 1));
         Eq(Lyrics.FrameAt(l, 15), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two"), 1));
-        Eq(Lyrics.FrameAt(l, 20).Progress, 0.0);
+        // A line slides in just before its time; its words still light at their own times.
+        Eq(Lyrics.FrameAt(l, 20 - Lyrics.LineLeadSeconds).Progress, 0.0);
+        Eq(Lyrics.FrameAt(l, 19.7).Current, new("one", "hey"));
+        Eq(Lyrics.FrameAt(l, 19.8).Current, T("two"));
+        Eq(Lyrics.FrameAt([new(0, T("a")), new(1, new LyricText("b", "", [new LyricWord(1, 1.5, "b")]))], 0.9).Clock, 0.9);
         Eq(Lyrics.FrameAt(l, 99).Outgoing, T("two"));
 
         // Enhanced LRC: "<mm:ss>" before a word is when it starts; a stamp out of order never goes back, the last word
@@ -583,6 +587,119 @@ public sealed class Checks
             Eq(sent.Contains("B"), true);
         }
 
+
+        // Spotify login from another device: the pasted address ends the wait like the callback, and is checked like it.
+        {
+            using var account = new SpotifyAccount(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+            Eq(account.Paste("http://127.0.0.1:43219/callback?code=x"), "Press Connect Spotify first, then paste the address the browser ends on.");
+            string? refused = null;
+            var result = await account.LoginAsync("client", _ =>
+            {
+                refused = account.Paste("https://example.com/");
+                Eq(account.Paste($"{SpotifyAccount.RedirectUri}?code=x&state=not-this-login"), "Finishing the login.");
+                return Task.FromResult(true);
+            }, CancellationToken.None);
+            Eq(refused, "That is not the address Spotify sent the browser to. Copy the whole address from its address bar.");
+            Eq(result, "Spotify's answer did not match this login. Try again.");
+        }
+
+        // MPRIS on Linux: gdbus's GVariant text, quotes and '>' inside strings, several artists, and ads skipped.
+        {
+            var answer = """({'CanPlay': <true>, 'Metadata': <{'mpris:trackid': <'/com/spotify/track/1'>, 'mpris:length': <uint64 215000000>, 'xesam:album': <"It's > Album">, 'xesam:artist': <['One', "Two's"]>, 'xesam:title': <'Say \'hi\' "now"'>}>, 'PlaybackStatus': <'Playing'>, 'Position': <int64 12500000>, 'Volume': <1.0>},)""";
+            Eq(MprisPlayback.Parse(answer), new Playback(new Track("Say 'hi' \"now\"", "One, Two's", "It's > Album", TimeSpan.FromSeconds(215)), TimeSpan.FromSeconds(12.5), true));
+            Eq(MprisPlayback.Parse("({'Metadata': <{'mpris:trackid': <'/com/spotify/ad/9'>, 'xesam:title': <'Ad'>}>, 'PlaybackStatus': <'Playing'>},)"), null);
+            Eq(MprisPlayback.Parse("({'Metadata': <@a{sv} {}>, 'PlaybackStatus': <'Stopped'>},)"), null);
+            Eq(MprisPlayback.Parse("({'Metadata': <{'xesam:title': <'T'>}>, 'PlaybackStatus': <'Paused'>, 'Position': <int64 0>},)")!.Playing, false);
+        }
+
+        // Spicetify: the extension's reports, who may connect, and a song cleared when Spotify goes.
+        {
+            using var spicetify = new SpicetifyPlayback(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, 43299);
+            Eq(SpicetifyPlayback.Allowed(null), true);
+            Eq(SpicetifyPlayback.Allowed("https://xpui.app.spotify.com"), true);
+            Eq(SpicetifyPlayback.Allowed("https://example.com"), false);
+            Eq(spicetify.Accept("not json"), false);
+            Eq(spicetify.Accept("""{"title":"Song","artist":"Artist","album":"Album","duration":200000,"position":1000,"playing":false,"next":{"title":"After","artist":"B","duration":"x"}}"""), true);
+            var paused = await spicetify.ReadAsync(CancellationToken.None);
+            Eq(paused, new Playback(new Track("Song", "Artist", "Album", TimeSpan.FromSeconds(200)), TimeSpan.FromSeconds(1), false));
+            Eq(spicetify.Next, new Track("After", "B", "", TimeSpan.Zero));
+            spicetify.Accept("""{"title":"Song","position":1000,"playing":true}""");
+            await Task.Delay(120);
+            Eq((await spicetify.ReadAsync(CancellationToken.None))!.Position > TimeSpan.FromMilliseconds(1100), true);
+            spicetify.Accept("{}");
+            Eq(await spicetify.ReadAsync(CancellationToken.None), null);
+            Eq(spicetify.Next, null);
+
+            // Over the socket: the first read starts the listener; a web page's origin is turned away.
+            for (var waited = 0; spicetify.Problem != "Waiting for Spotify with Spicetify" || !await Listening(); waited += 50)
+            {
+                if (waited > 5000)
+                {
+                    throw new InvalidOperationException("the Spicetify listener did not start in 5 s: " + spicetify.Problem);
+                }
+
+                await Task.Delay(50);
+            }
+
+            using (var page = new System.Net.WebSockets.ClientWebSocket())
+            {
+                page.Options.SetRequestHeader("Origin", "https://example.com");
+                var refused = false;
+                try
+                {
+                    await page.ConnectAsync(new Uri("ws://127.0.0.1:43299"), CancellationToken.None);
+                }
+                catch (System.Net.WebSockets.WebSocketException)
+                {
+                    refused = true;
+                }
+
+                Eq(refused, true);
+            }
+
+            using (var app = new System.Net.WebSockets.ClientWebSocket())
+            {
+                app.Options.SetRequestHeader("Origin", "https://xpui.app.spotify.com");
+                await app.ConnectAsync(new Uri("ws://127.0.0.1:43299"), CancellationToken.None);
+                await app.SendAsync("""{"title":"Live","artist":"A","position":5000,"playing":false}"""u8.ToArray(), System.Net.WebSockets.WebSocketMessageType.Text, true, CancellationToken.None);
+                for (var waited = 0; (await spicetify.ReadAsync(CancellationToken.None))?.Track.Title != "Live"; waited += 20)
+                {
+                    if (waited > 5000)
+                    {
+                        throw new InvalidOperationException("the Spicetify report did not arrive in 5 s");
+                    }
+
+                    await Task.Delay(20);
+                }
+
+                Eq(spicetify.Problem, null);
+                await app.CloseAsync(System.Net.WebSockets.WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
+            }
+
+            for (var waited = 0; await spicetify.ReadAsync(CancellationToken.None) is not null; waited += 20)
+            {
+                if (waited > 5000)
+                {
+                    throw new InvalidOperationException("the song stayed after Spotify left");
+                }
+
+                await Task.Delay(20);
+            }
+
+            static async Task<bool> Listening()
+            {
+                try
+                {
+                    using var probe = new System.Net.Sockets.TcpClient();
+                    await probe.ConnectAsync(System.Net.IPAddress.Loopback, 43299);
+                    return true;
+                }
+                catch (System.Net.Sockets.SocketException)
+                {
+                    return false;
+                }
+            }
+        }
 
         static void Eq<TValue>(TValue actual, TValue expected)
         {

@@ -7,6 +7,15 @@ Dial: ENERGY 2 / RHYTHM 1 / MOTION 2
 Design Read: a now-playing lyrics tile on a Macro Deck, read at a glance from arm's length while music plays,
 in the style of Spotify's own lyrics view: centred lines that move up as the song goes.
 
+## Song sources
+
+- Spicetify gets its own extension rather than the WebNowPlaying one Spicetify ships: WebNowPlaying reports the
+  position in whole seconds, too coarse for word timing, and uses port 8974, which Rainmeter's WebNowPlaying holds.
+- The Spicetify listener is a WebSocket, not HTTP: Spicetify extensions already reach localhost that way, and a socket
+  that closes tells the plugin Spotify has gone.
+- Linux reads MPRIS by running `gdbus` rather than adding a D-Bus package: one process a second is cheap, and the
+  plugin keeps no third-party dependency.
+
 ## Identity
 
 - **Like Spotify's lyrics view, not a copy of it:** the current line in the middle, one line above and one
@@ -50,7 +59,8 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 
 ## Motion (dial 2: transitions, no choreography)
 
-- A new line slides up one slot in 0.6 s with an ease-out curve; neighbours shrink to 75%. This is the requested
+- A new line slides up one slot in 0.6 s with an ease-out curve, starting 0.25 s before its time so it has
+  mostly settled when it is sung, as in Spotify's own lyrics; neighbours shrink to 75%. This is the requested
   Spotify-like movement, and it shows which line is new.
 - When nothing plays, the lyrics fade and lift away while the logo fades in, zooms from 55% and turns upright
   from 25 degrees. Requested ("transition animated to the spotify logo", later changed to our own mark for the brand reason under Colour); the turn makes the change of state

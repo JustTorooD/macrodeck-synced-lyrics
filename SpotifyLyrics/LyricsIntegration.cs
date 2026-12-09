@@ -72,9 +72,11 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private readonly ILogger _logger;
     private readonly LyricsSources _lyrics;
     private readonly LyricsVariables _variables;
-    private readonly WindowsPlayback _windows;
+    // The Spotify app on this PC: Windows media controls, or MPRIS on Linux.
+    private readonly IPlaybackSource _pc;
     private readonly SpotifyAccount _account;
     private readonly SpotifyPlayback _spotify;
+    private readonly SpicetifyPlayback _spicetify;
     private readonly Dictionary<string, LyricsEngine> _engines = [];
 
     // Which engine each placed tile shows, so a press on a tile reports that tile's song.
@@ -89,10 +91,15 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     {
         _logger = logger;
         _lyrics = new LyricsSources(logger) { Server = LyricsSources.DefaultServer };
-        _windows = new WindowsPlayback(logger);
+#if WINDOWS
+        _pc = new WindowsPlayback(logger);
+#else
+        _pc = new MprisPlayback(logger);
+#endif
         _variables = new LyricsVariables(logger);
         _account = new SpotifyAccount(logger);
         _spotify = new SpotifyPlayback(_account, logger);
+        _spicetify = new SpicetifyPlayback(logger);
         Actions = [new ReportAction(this)];
     }
 
@@ -152,6 +159,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         }
 
         _spotify.Dispose();
+        _spicetify.Dispose();
         _account.Dispose();
         _lyrics.Dispose();
         return Task.CompletedTask;
@@ -259,7 +267,12 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
 
             if (!_engines.TryGetValue(key, out var engine))
             {
-                IPlaybackSource source = song == SongSources.Spotify ? _spotify : _windows;
+                IPlaybackSource source = song switch
+                {
+                    SongSources.Spotify => _spotify,
+                    SongSources.Spicetify => _spicetify,
+                    _ => _pc,
+                };
                 _engines[key] = engine = new LyricsEngine(_logger, source, _lyrics, choice, delay, _variables, romanize, animation);
             }
 
@@ -280,6 +293,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var song = new UiState<string>(SongSources.Read(ReadString(data, SongSourceKey)));
         var choice = new UiState<string>(LyricsChoices.Read(ReadString(data, LyricsSourceKey)));
         var clientId = new UiState<string>(ReadString(data, ClientIdKey) ?? "");
+        var pastedAddress = new UiState<string>("");
         var status = new UiState<string>(_account.IsConnected ? "Connected to Spotify." : "Not connected.");
         var reduceMotion = new UiState<bool>(ReadBool(data, ReduceMotionKey, false));
         var wordSync = new UiState<bool>(ReadBool(data, WordSyncKey, true));
@@ -312,8 +326,22 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         [
                             UiOption.Of(SongSources.Pc, LocalizedText.FromLiteral("Spotify app on this PC")),
                             UiOption.Of(SongSources.Spotify, LocalizedText.FromLiteral("Spotify account, any device")),
+                            UiOption.Of(SongSources.Spicetify, LocalizedText.FromLiteral("Spotify app with Spicetify")),
                         ]),
                         Binding = Bind.To(song),
+                    },
+                    new UiWhen
+                    {
+                        Key = "spicetifySetup",
+                        Condition = () => song.Value == SongSources.Spicetify,
+                        Content = () => new UiProse
+                        {
+                            Key = "spicetifyHelp",
+                            Text = "Exact timing from the Spotify app on this PC, through Spicetify (spicetify.app). "
+                                + "Add this plugin's extension, synced-lyrics.js from the plugin's GitHub page, to Spicetify's Extensions folder, "
+                                + "then run: spicetify config extensions synced-lyrics.js, and spicetify apply. "
+                                + $"The extension talks only to this PC, on port {SpicetifyPlayback.DefaultPort}.",
+                        },
                     },
                     new UiWhen
                     {
@@ -330,7 +358,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                                     Text = "Spotify needs an app of your own: at developer.spotify.com/dashboard create an app, "
                                         + $"add the Redirect URI {SpotifyAccount.RedirectUri}, tick Web API, and paste its Client ID here. "
                                         + "Then press Connect on this PC and allow access in the browser. "
-                                        + "The widget only reads what is playing; Spotify is asked once a second.",
+                                        + "The widget only reads what is playing; Spotify is asked once a second. "
+                                        + "Connecting from another device? After you allow access, its browser shows an error page: "
+                                        + "copy that page's whole address, paste it below and press Finish login.",
                                 },
                                 new UiStringInput { Key = ClientIdKey, Label = "Client ID", Binding = Bind.To(clientId) },
                                 new UiConfigStack
@@ -370,6 +400,21 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                                                 }),
                                             ],
                                         },
+                                    ],
+                                },
+                                new UiStringInput { Key = "spotifyPastedAddress", Label = "Address from the browser", Binding = Bind.To(pastedAddress) },
+                                new UiConfigButton
+                                {
+                                    Key = "spotifyPaste",
+                                    Label = "Finish login",
+                                    Events =
+                                    [
+                                        UiEventHandler.On(UiConfigEvents.Activate, () =>
+                                        {
+                                            status.Value = _account.Paste(pastedAddress.Value);
+                                            // It holds a one-time login code: not kept in the panel once used.
+                                            pastedAddress.Value = "";
+                                        }),
                                     ],
                                 },
                                 new UiProse { Key = "spotifyStatus", Text = UiText.From(() => status.Value) },

@@ -212,9 +212,9 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                 Show(LyricsFrame.Message("Loading lyrics"));
                 try
                 {
-                    // Windows can update the title before the duration, so read the song again once it has settled.
-                    // Spotify's API gives both at once.
-                    if (source is WindowsPlayback)
+                    // Windows and MPRIS can update the title before the duration, so read the song again once it has
+                    // settled. Spotify's API and the Spicetify extension give both at once.
+                    if (source is not (SpotifyPlayback or SpicetifyPlayback))
                     {
                         await Task.Delay(800, token);
                         if (await source.ReadAsync(token) is { } settled && $"{settled.Track.Artist}|{settled.Track.Title}" == key)

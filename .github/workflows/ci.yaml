@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Windows is the plugin's platform; the Store build and its tests run on Linux.
+        # The plugin's platforms: Windows, and Linux (MPRIS or Spicetify).
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,13 +32,15 @@ jobs:
       - name: Test
         run: dotnet test macrodeck-synced-lyrics.slnx -c Release --no-build
 
+      # The Linux build compiles the MPRIS source instead of the Windows one.
+      - name: Build for Linux
+        if: runner.os == 'Linux'
+        run: dotnet build SpotifyLyrics/SpotifyLyrics.csproj -c Release -r linux-x64 --self-contained false -warnaserror
+
       - name: Install the plugin CLI
-        if: runner.os == 'Windows'
         run: dotnet tool install --global MacroDeck.Plugin.Cli --version 3.1.0
 
-      # The plugin reads Windows media controls, so it only runs on Windows.
       - name: Conformance
-        if: runner.os == 'Windows'
         run: macrodeck-plugin test --project SpotifyLyrics --required-only
 
   package:

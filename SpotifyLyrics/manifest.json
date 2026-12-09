@@ -4,18 +4,22 @@
   "id": "com.justtorood.synced-lyrics",
   "name": "Synced Lyrics for Spotify",
   "version": "1.2.3",
-  "description": "Shows synced lyrics of the song Spotify is playing: previous, current and next line. Sends song title, artist, album and duration to its own server, lyrics.solotoro.dev, and to lrcmux.dev, lrclib.net, unison.boidu.dev, lrc.red and music.163.com; can read playback from your Spotify account.",
+  "description": "Shows synced lyrics of the song Spotify is playing: previous, current and next line. Sends song title, artist, album and duration to its own server, lyrics.solotoro.dev, and to lrcmux.dev, lrclib.net, unison.boidu.dev, lrc.red and music.163.com; can read playback from your Spotify account, or from the Spotify app through Spicetify on this PC.",
   "icon": "Assets/icon.svg",
   "entrypoints": {
     "win-x64": {
       "executable": "runtimes/win-x64/SpotifyLyrics.dll",
+      "runtime": { "kind": "FrameworkDependent", "dotnetVersion": "10.0" }
+    },
+    "linux-x64": {
+      "executable": "runtimes/linux-x64/SpotifyLyrics.dll",
       "runtime": { "kind": "FrameworkDependent", "dotnetVersion": "10.0" }
     }
   },
   "publisher": { "name": "JustTorooD" },
   "license": "MIT",
   "repository": "https://github.com/JustTorooD/macrodeck-synced-lyrics",
-  "permissions": ["net:outbound"],
+  "permissions": ["net:outbound", "process:spawn"],
   "ai": { "interaction": false, "generatedContent": false, "generatedAssets": true },
   "compatibility": { "macroDeck": ">=3.1.0" }
 }
