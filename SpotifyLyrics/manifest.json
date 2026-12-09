@@ -3,7 +3,7 @@
   "manifestVersion": 1,
   "id": "com.justtorood.synced-lyrics",
   "name": "Synced Lyrics for Spotify",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "description": "Shows synced lyrics of the song Spotify is playing: previous, current and next line. Sends song title, artist, album and duration to its own server, lyrics.solotoro.dev, and to lrcmux.dev, lrclib.net, unison.boidu.dev, lrc.red and music.163.com; can read playback from your Spotify account, or from the Spotify app through Spicetify on this PC.",
   "icon": "Assets/icon.svg",
   "entrypoints": {
