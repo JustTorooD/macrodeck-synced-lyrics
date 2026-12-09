@@ -86,11 +86,12 @@ public static partial class Lyrics
     public static IReadOnlyList<LyricLine> FromLines(IEnumerable<(double Seconds, string Text, IEnumerable<(double Start, double End, string Text)>? Pieces)> lines) =>
         [.. lines.Select(l =>
             {
-                var text = Split(l.Text.Trim());
-                return new LyricLine(l.Seconds, l.Pieces is null ? text : text with
+                var text = Split(Decode(l.Text).Trim());
+                var pieces = l.Pieces?.Select(p => (p.Start, p.End, Decode(p.Text))).ToList();
+                return new LyricLine(l.Seconds, pieces is null ? text : text with
                 {
-                    Words = Words(l.Pieces, text.Main),
-                    AdLibWords = text.AdLib.Length > 0 ? Words(l.Pieces, text.AdLib, adLib: true) : null,
+                    Words = Words(pieces, text.Main),
+                    AdLibWords = text.AdLib.Length > 0 ? Words(pieces, text.AdLib, adLib: true) : null,
                 });
             })
             .OrderBy(l => l.Time)];
@@ -429,10 +430,14 @@ public static partial class Lyrics
         lrc.Split('\n')
             .SelectMany(raw =>
             {
-                var text = Stamp().Replace(raw, "").Trim();
+                var text = Decode(Stamp().Replace(raw, "")).Trim();
                 return Stamp().Matches(raw).Select(m => (Time: Clock(m), Text: text));
             })
             .OrderBy(l => l.Time);
+
+    // Some sources send lyrics escaped for a web page, as "I&#39;m"; a second pass undoes the ones escaped twice.
+    private static string Decode(string text) =>
+        text.Contains('&') ? System.Net.WebUtility.HtmlDecode(System.Net.WebUtility.HtmlDecode(text)) : text;
 
     // The line before its last part in Latin letters in parentheses, and that part; null when it has none. An ad-lib like
     // "(yeah)" looks the same, so Parse takes these only when most lines have one.

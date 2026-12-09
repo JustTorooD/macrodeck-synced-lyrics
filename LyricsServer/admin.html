@@ -19,9 +19,10 @@
   th { font-size: 13px; font-weight: 600; color: var(--soft); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   td.actions { white-space: nowrap; text-align: right; }
-  button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; min-height: 32px; }
+  a.button { display: inline-flex; align-items: center; text-decoration: none; }
+  button, a.button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; min-height: 32px; }
   button.primary { background: #1f7a52; border-color: #1f7a52; color: #fff; }
-  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #2d9d6b; outline-offset: 2px; }
+  button:focus-visible, a.button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #2d9d6b; outline-offset: 2px; }
   input, textarea, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
   select option { background: Canvas; }
   textarea { font-family: ui-monospace, monospace; font-size: 13px; min-height: 280px; }
@@ -50,6 +51,7 @@
     <input id="token" type="password" required>
   </div>
   <button class="primary" type="submit">Sign in</button>
+  <a id="discord" hidden class="button" href="/admin/discord/start">Sign in with Discord</a>
 </form>
 
 <div id="status" class="status" role="status" aria-live="polite"></div>
@@ -185,7 +187,9 @@ async function api(path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (response.status === 401) { signOut(); throw new Error("Wrong token."); }
-  if (!response.ok) { throw new Error((await response.text()) || "The server answered " + response.status + "."); }
+  // Only the server's own short messages are shown; an error page from Cloudflare in front of it is HTML.
+  const text = response.ok ? "" : await response.text();
+  if (!response.ok) { throw new Error(text && !text.trimStart().startsWith("<") ? text : "The server answered " + response.status + ". Try again in a minute."); }
   return response.status === 204 ? null : response.json();
 }
 
@@ -552,6 +556,8 @@ $("refresh").addEventListener("click", () => load().then(() => say("Refreshed.")
 $("signout").addEventListener("click", signOut);
 
 function signOut() {
+  // A Discord session ends on the server too; the admin token stays valid, so this one call may fail unheard.
+  if (token) fetch("/admin/api/signout", { method: "POST", headers: { "Authorization": "Bearer " + token } }).catch(() => {});
   token = "";
   sessionStorage.removeItem("adminToken");
   $("main").hidden = true;
@@ -575,6 +581,13 @@ $("signin").addEventListener("submit", event => {
   $("token").value = "";
   signIn();
 });
+
+// Back from Discord: the session or the refusal comes in the fragment, which is cleared so it stays out of history.
+const landed = new URLSearchParams(location.hash.slice(1));
+if (location.hash) history.replaceState(null, "", location.pathname);
+if (landed.get("session")) token = landed.get("session");
+else if (landed.has("denied")) say("Discord sign-in refused: only the owner's account gets in.", true);
+else if (landed.has("failed")) say("Discord did not answer. Try again.", true);
 
 if (token) signIn();
 </script>

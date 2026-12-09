@@ -125,7 +125,10 @@ owner's page at `/admin` lists reported songs and fixes a song for everyone with
 source's lyrics; it also shows what each source answers for any song, how the sources are doing, and daily counts.
 Without it there is no admin page. With `DISCORD_BOT_TOKEN` and `DISCORD_OWNER_ID` set too, a Discord bot messages the
 owner each new report, with buttons to dismiss it or forget the saved lyrics; the owner adds the bot to a Discord
-server they are in, or it cannot message them. Its data files keep their own licences, named at the top of each: `pinyin.txt` the Unicode License
+server they are in, or it cannot message them.
+With `DISCORD_CLIENT_ID` and `DISCORD_CLIENT_SECRET` from that Discord app, and `https://<host>/admin/discord`
+added to its OAuth2 redirects, the owner can also sign in to `/admin` with Discord; only `DISCORD_OWNER_ID` gets in,
+for 12 hours. Its data files keep their own licences, named at the top of each: `pinyin.txt` the Unicode License
 v3, `indic.txt` CC BY-SA 4.0.
 
 ## Build

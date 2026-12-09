@@ -40,6 +40,12 @@ public sealed class Checks
         Eq(en[1].Text.Words![^1], new LyricWord(5.2, 5.6, "two"));
         Eq(en[2].Text.Words![^1], new LyricWord(6, 7, "word"));
 
+        // Lyrics escaped for a web page, once or twice, read as written.
+        var escaped = Lyrics.Parse("[00:01.00]I&#39;m <00:01.50>&quot;in&quot; &amp;#39;\n[00:03.00]end");
+        Eq(escaped[0].Text.Main, "I'm \"in\" '");
+        Eq(escaped[0].Text.Words![0], new LyricWord(1, 1.5, "I'm"));
+        Eq(Lyrics.ParseTtml("<tt><body><p begin=\"1.0\">it&amp;#39;s</p></body></tt>")[0].Text.Main, "it's");
+
         // A break stamped inside the words of the line before it, or under a second long, is left out.
         var shortBreaks = Lyrics.Parse("[00:01.00]first line\n[00:05.40]\n[00:05.00]one <00:06.00>two <00:07.00>three\n[00:09.00]\n[00:09.50]after\n[00:12.00]\n[00:20.00]end");
         Eq(string.Join("|", shortBreaks.Select(b => FormattableString.Invariant($"{b.Time}:{b.Text.Main}"))), $"1:first line|5:one two three|9.5:after|12:{Lyrics.Instrumental}|20:end");

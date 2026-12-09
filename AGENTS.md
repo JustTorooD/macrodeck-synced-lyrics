@@ -36,6 +36,8 @@ LyricsServer/             lyrics.solotoro.dev: the same comparison for every use
                           page), a look at any song's sources, health, and daily counts in stats.json; one change to
                           the fixes can be undone from overrides.json.bak; only when /opt/synced-lyrics/admin.env on
                           the VPS sets ADMIN_TOKEN; never commit or print that token
+                          With DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET there too, the owner can sign in with
+                          Discord (OAuth2, the identify scope, sessions in memory); never commit or print that secret
                           Discord.cs: a bot that messages the owner each new report with buttons, only when admin.env
                           sets DISCORD_BOT_TOKEN and DISCORD_OWNER_ID; no Discord package, the REST API and gateway by
                           hand; never commit or print that token
