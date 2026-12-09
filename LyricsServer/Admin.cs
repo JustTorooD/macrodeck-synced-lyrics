@@ -229,6 +229,9 @@ public static partial class Admin
 
     public sealed record TextRequest(string Lyrics, double Seconds);
 
+    /// <param name="Owner">The only Discord user id let in.</param>
+    public sealed record DiscordLogin(string ClientId, string ClientSecret, string Owner);
+
     // A track's id from its link or URI; only that id is ever fetched, so no other address can be asked for.
     [GeneratedRegex(@"(?:open\.spotify\.com/(?:intl-[a-z-]+/)?track/|spotify:track:)([A-Za-z0-9]{22})")]
     private static partial Regex TrackId();
@@ -236,11 +239,102 @@ public static partial class Admin
     [GeneratedRegex(@"<meta (?:name|property)=""([^""]+)"" content=""([^""]*)""")]
     private static partial Regex Meta();
 
+    private const string StateCookie = "admin_discord_state";
+
+    private static readonly HttpClient DiscordApi = new() { Timeout = TimeSpan.FromSeconds(10) };
+
+    /// <summary>
+    /// Discord's OAuth2 sign-in: only the owner's account gets a session, handed to the page in the address's fragment,
+    /// which browsers never send to a server or in a Referer.
+    /// </summary>
+    private static void MapDiscordLogin(this WebApplication app, DiscordLogin discord, ConcurrentDictionary<string, DateTimeOffset> sessions)
+    {
+        // Must match a Redirect in the Discord app exactly; Cloudflare's tunnel says the visitor came over https.
+        static string Back(HttpRequest request) =>
+            $"{request.Headers["X-Forwarded-Proto"].FirstOrDefault() ?? request.Scheme}://{request.Host}/admin/discord";
+
+        app.MapGet("/admin/discord/start", (HttpContext context) =>
+        {
+            var back = Back(context.Request);
+            var state = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+            context.Response.Cookies.Append(StateCookie, state, new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = back.StartsWith("https:", StringComparison.Ordinal),
+                SameSite = SameSiteMode.Lax,
+                Path = "/admin/discord",
+                MaxAge = TimeSpan.FromMinutes(10),
+            });
+            return Results.Redirect("https://discord.com/oauth2/authorize?response_type=code&scope=identify&prompt=none"
+                + $"&client_id={Uri.EscapeDataString(discord.ClientId)}&state={state}&redirect_uri={Uri.EscapeDataString(back)}");
+        }).RequireRateLimiting("perUser");
+
+        app.MapGet("/admin/discord", async (HttpContext context, string? code, string? state, CancellationToken token) =>
+        {
+            var started = context.Request.Cookies[StateCookie];
+            context.Response.Cookies.Delete(StateCookie, new CookieOptions { Path = "/admin/discord" });
+            // The state ties Discord's answer to a sign-in this browser started, so a link sent by someone else cannot.
+            if (code is not { Length: > 0 } || state is null || started is null
+                || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(state), Encoding.UTF8.GetBytes(started)))
+            {
+                return Results.Redirect("/admin#denied");
+            }
+
+            try
+            {
+                using var answer = await DiscordApi.PostAsync("https://discord.com/api/v10/oauth2/token", new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["grant_type"] = "authorization_code",
+                    ["code"] = code,
+                    ["redirect_uri"] = Back(context.Request),
+                    ["client_id"] = discord.ClientId,
+                    ["client_secret"] = discord.ClientSecret,
+                }), token);
+                if (!answer.IsSuccessStatusCode)
+                {
+                    app.Logger.LogWarning("Discord refused the admin sign-in: {Status}", (int)answer.StatusCode);
+                    return Results.Redirect("/admin#denied");
+                }
+
+                using var doc = JsonDocument.Parse(await answer.Content.ReadAsStringAsync(token));
+                using var me = new HttpRequestMessage(HttpMethod.Get, "https://discord.com/api/v10/users/@me");
+                me.Headers.Authorization = new("Bearer", doc.RootElement.GetProperty("access_token").GetString());
+                using var who = await DiscordApi.SendAsync(me, token);
+                who.EnsureSuccessStatusCode();
+                using var user = JsonDocument.Parse(await who.Content.ReadAsStringAsync(token));
+                if (user.RootElement.GetProperty("id").GetString() != discord.Owner)
+                {
+                    app.Logger.LogWarning("A Discord account that is not the owner's tried the admin page");
+                    return Results.Redirect("/admin#denied");
+                }
+
+                var now = DateTimeOffset.UtcNow;
+                foreach (var old in sessions.Where(s => s.Value <= now))
+                {
+                    sessions.TryRemove(old.Key, out _);
+                }
+
+                var session = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+                sessions[session] = now.AddHours(12);
+                return Results.Redirect("/admin#session=" + session);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException
+                || (ex is TaskCanceledException && !token.IsCancellationRequested))
+            {
+                app.Logger.LogWarning(ex, "The Discord admin sign-in failed");
+                return Results.Redirect("/admin#failed");
+            }
+        }).RequireRateLimiting("perUser");
+    }
+
     /// <param name="romaji">The romaji service, to tell whether it is up; null when there is none.</param>
-    public static void MapAdmin(this WebApplication app, string token, string data, Reports reports, LyricsStore store, LyricsSources sources, Stats stats, Uri? romaji)
+    /// <param name="discord">Signing in with the owner's Discord account too; null when only the token works.</param>
+    public static void MapAdmin(this WebApplication app, string token, string data, Reports reports, LyricsStore store, LyricsSources sources, Stats stats, Uri? romaji, DiscordLogin? discord)
     {
         var page = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "admin.html"));
         var expected = Encoding.UTF8.GetBytes("Bearer " + token);
+        // Discord sign-ins, each good for 12 hours; in memory only, so a restart signs the owner out.
+        var sessions = new ConcurrentDictionary<string, DateTimeOffset>();
         var overrides = Path.Combine(data, "overrides.json");
         // The fixes as they were before the last change, so one change can be undone.
         var backup = overrides + ".bak";
@@ -254,12 +348,28 @@ public static partial class Admin
             return Results.Content(page, "text/html; charset=utf-8");
         });
 
+        if (discord is not null)
+        {
+            page = page.Replace("id=\"discord\" hidden", "id=\"discord\"", StringComparison.Ordinal);
+            app.MapDiscordLogin(discord, sessions);
+        }
+
         var api = app.MapGroup("/admin/api")
             .RequireRateLimiting("perUser")
             .AddEndpointFilter(async (context, next) =>
-                CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(context.HttpContext.Request.Headers.Authorization.ToString()), expected)
-                    ? await next(context)
-                    : Results.Unauthorized());
+            {
+                var header = context.HttpContext.Request.Headers.Authorization.ToString();
+                var allowed = CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(header), expected)
+                    || (header.StartsWith("Bearer ", StringComparison.Ordinal)
+                        && sessions.TryGetValue(header[7..], out var until) && until > DateTimeOffset.UtcNow);
+                return allowed ? await next(context) : Results.Unauthorized();
+            });
+
+        api.MapPost("/signout", (HttpRequest request) =>
+        {
+            sessions.TryRemove(request.Headers.Authorization.ToString().Replace("Bearer ", "", StringComparison.Ordinal), out _);
+            return Results.NoContent();
+        });
 
         api.MapGet("/state", async () =>
         {

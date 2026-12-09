@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Logging;
+#if WINDOWS
 using Windows.Media.Control;
+#endif
 
 namespace SpotifyLyrics;
 
@@ -23,10 +25,12 @@ public static class SongSources
 {
     public const string Pc = "pc";
     public const string Spotify = "spotify";
+    public const string Spicetify = "spicetify";
 
-    public static string Read(string? id) => id == Spotify ? Spotify : Pc;
+    public static string Read(string? id) => id is Spotify or Spicetify ? id : Pc;
 }
 
+#if WINDOWS
 /// <summary>The Spotify app on this PC, through the media controls Windows shows for it.</summary>
 public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
 {
@@ -145,3 +149,4 @@ public sealed class WindowsPlayback(ILogger logger) : IPlaybackSource
         }
     }
 }
+#endif

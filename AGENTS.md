@@ -18,7 +18,10 @@ SpotifyLyrics/
   Romanization.cs         the Romanization setting: readings, and Korean, Cyrillic, Hindi, Punjabi by rule
   LyricsCache.cs          saved lyrics in the plugin's data directory
   LyricsVariables.cs      the synced_lyrics_* variables
-  Playback.cs, Spotify.cs the song sources: Windows media controls, Spotify Web API
+  Playback.cs, Spotify.cs the song sources: Windows media controls (Windows build only), Spotify Web API
+  Mpris.cs                the "this PC" source on Linux: MPRIS through gdbus, no D-Bus package
+  Spicetify.cs            the Spicetify source: a WebSocket on 127.0.0.1:43220 for spicetify/synced-lyrics.js
+spicetify/synced-lyrics.js the Spicetify extension users install; it talks only to that port
 SpotifyLyrics.Tests/
   Checks.cs               one NUnit test that runs every check, including the update size limit; it also compiles
                           LyricsServer/LyricsStore.cs to check what the server saves
@@ -36,6 +39,8 @@ LyricsServer/             lyrics.solotoro.dev: the same comparison for every use
                           page), a look at any song's sources, health, and daily counts in stats.json; one change to
                           the fixes can be undone from overrides.json.bak; only when /opt/synced-lyrics/admin.env on
                           the VPS sets ADMIN_TOKEN; never commit or print that token
+                          With DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET there too, the owner can sign in with
+                          Discord (OAuth2, the identify scope, sessions in memory); never commit or print that secret
                           Discord.cs: a bot that messages the owner each new report with buttons, only when admin.env
                           sets DISCORD_BOT_TOKEN and DISCORD_OWNER_ID; no Discord package, the REST API and gateway by
                           hand; never commit or print that token
@@ -65,6 +70,13 @@ owner's approval; after any dependency change, regenerate [THIRD-PARTY-NOTICES](
 README says.
 
 ## Rules for this plugin
+
+- One target framework per build: `net10.0-windows10.0.19041.0`, or `net10.0` when built with `-r linux-x64`.
+  Windows-only code stays behind `#if WINDOWS`. `entrypoints`, `macrodeck-build.json` and the CI matrix list the same
+  platforms (win-x64, linux-x64).
+- The Spicetify listener binds 127.0.0.1 only and turns away any browser origin but the Spotify app's. The
+  extension's message fields (title, artist, album, duration, position, playing, next) are its contract with the
+  plugin: change both together.
 
 - A widget update must stay under Macro Deck's 64 KB limit, and all five layouts travel in each update.
   Raising `Lyrics.MaxWordsByWord` or `Lyrics.MaxAdLibWordsByWord` means rerunning the size check in

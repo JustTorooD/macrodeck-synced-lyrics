@@ -58,6 +58,10 @@ public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricTe
 public static partial class Lyrics
 {
     public const double SlideSeconds = 0.6;
+
+    // A line starts sliding in this much before its time, so it has mostly settled when it is sung, as in Spotify's
+    // own lyrics. Words still light at their own times.
+    public const double LineLeadSeconds = 0.25;
     public const string Instrumental = "♪";
 
     // How long a sung word takes to grow, and to settle back after its end (see DESIGN.md, Motion).
@@ -86,11 +90,12 @@ public static partial class Lyrics
     public static IReadOnlyList<LyricLine> FromLines(IEnumerable<(double Seconds, string Text, IEnumerable<(double Start, double End, string Text)>? Pieces)> lines) =>
         [.. lines.Select(l =>
             {
-                var text = Split(l.Text.Trim());
-                return new LyricLine(l.Seconds, l.Pieces is null ? text : text with
+                var text = Split(Decode(l.Text).Trim());
+                var pieces = l.Pieces?.Select(p => (p.Start, p.End, Decode(p.Text))).ToList();
+                return new LyricLine(l.Seconds, pieces is null ? text : text with
                 {
-                    Words = Words(l.Pieces, text.Main),
-                    AdLibWords = text.AdLib.Length > 0 ? Words(l.Pieces, text.AdLib, adLib: true) : null,
+                    Words = Words(pieces, text.Main),
+                    AdLibWords = text.AdLib.Length > 0 ? Words(pieces, text.AdLib, adLib: true) : null,
                 });
             })
             .OrderBy(l => l.Time)];
@@ -429,10 +434,14 @@ public static partial class Lyrics
         lrc.Split('\n')
             .SelectMany(raw =>
             {
-                var text = Stamp().Replace(raw, "").Trim();
+                var text = Decode(Stamp().Replace(raw, "")).Trim();
                 return Stamp().Matches(raw).Select(m => (Time: Clock(m), Text: text));
             })
             .OrderBy(l => l.Time);
+
+    // Some sources send lyrics escaped for a web page, as "I&#39;m"; a second pass undoes the ones escaped twice.
+    private static string Decode(string text) =>
+        text.Contains('&') ? System.Net.WebUtility.HtmlDecode(System.Net.WebUtility.HtmlDecode(text)) : text;
 
     // The line before its last part in Latin letters in parentheses, and that part; null when it has none. An ad-lib like
     // "(yeah)" looks the same, so Parse takes these only when most lines have one.
@@ -787,13 +796,14 @@ public static partial class Lyrics
 
     public static LyricsFrame FrameAt(IReadOnlyList<LyricLine> lines, double seconds)
     {
+        var lineSeconds = seconds + LineLeadSeconds;
         var index = -1;
-        while (index + 1 < lines.Count && lines[index + 1].Time <= seconds)
+        while (index + 1 < lines.Count && lines[index + 1].Time <= lineSeconds)
         {
             index++;
         }
 
-        var t = index < 0 ? 1 : Math.Clamp((seconds - lines[index].Time) / SlideSeconds, 0, 1);
+        var t = index < 0 ? 1 : Math.Clamp((lineSeconds - lines[index].Time) / SlideSeconds, 0, 1);
         var eased = 1 - Math.Pow(1 - t, 3);
         // The song's position only while a word of this line is still growing or settling, so a finished line stops sending updates.
         LyricWord[] timed = index >= 0 ? [.. lines[index].Text.Words ?? [], .. lines[index].Text.AdLibWords ?? []] : Array.Empty<LyricWord>();

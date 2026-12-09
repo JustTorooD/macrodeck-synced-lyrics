@@ -5,6 +5,11 @@
       "executable": "dotnet",
       "arguments": ["publish", "SpotifyLyrics.csproj", "-c", "Release", "-r", "win-x64", "--self-contained", "false", "-p:UseAppHost=false", "-o", "bin/publish/win-x64"],
       "output": "bin/publish/win-x64"
+    },
+    "linux-x64": {
+      "executable": "dotnet",
+      "arguments": ["publish", "SpotifyLyrics.csproj", "-c", "Release", "-r", "linux-x64", "--self-contained", "false", "-p:UseAppHost=false", "-o", "bin/publish/linux-x64"],
+      "output": "bin/publish/linux-x64"
     }
   }
 }

@@ -114,7 +114,13 @@ app.MapPost("/v1/report", async (string? title, string? artist, double? duration
 // A long random token, or no admin page: a guessable one would let anyone change every user's lyrics.
 if (Environment.GetEnvironmentVariable("ADMIN_TOKEN") is { Length: >= 32 } adminToken)
 {
-    app.MapAdmin(adminToken, data, reports, store, sources, stats, romajiAddress);
+    // Signing in with the owner's Discord account too, when admin.env sets the Discord app's OAuth2 client.
+    var discordLogin = Environment.GetEnvironmentVariable("DISCORD_CLIENT_ID") is { Length: > 0 } clientId
+        && Environment.GetEnvironmentVariable("DISCORD_CLIENT_SECRET") is { Length: > 0 } clientSecret
+        && Environment.GetEnvironmentVariable("DISCORD_OWNER_ID") is { } ownerId && DiscordBot.UserId().IsMatch(ownerId)
+            ? new Admin.DiscordLogin(clientId, clientSecret, ownerId)
+            : null;
+    app.MapAdmin(adminToken, data, reports, store, sources, stats, romajiAddress, discordLogin);
 }
 
 app.Run();

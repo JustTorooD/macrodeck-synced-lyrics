@@ -2,9 +2,11 @@
 
     <PropertyGroup>
         <OutputType>Exe</OutputType>
-        <!-- The Windows SDK projection provides Windows.Media.Control. -->
+        <!-- Windows reads Spotify through Windows.Media.Control from the Windows SDK projection; Linux through MPRIS.
+             One framework per build, picked by the runtime: multi-targeting this Exe breaks restore in the .NET 10 SDK. -->
         <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
-        <!-- Lets the Store's Linux runner build this Windows-only plugin. -->
+        <TargetFramework Condition="$(RuntimeIdentifier.StartsWith('linux'))">net10.0</TargetFramework>
+        <!-- Lets the Store's Linux runner build the Windows target. -->
         <EnableWindowsTargeting>true</EnableWindowsTargeting>
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
