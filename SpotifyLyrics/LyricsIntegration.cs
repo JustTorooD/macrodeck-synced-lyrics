@@ -24,6 +24,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // 0.32: three lines fit the tile with room for each to wrap onto two lines (see DESIGN.md, Layout).
     private const double LineStep = 0.32;
 
+    // A row of text takes this many times its size, its line height with room between the rows.
+    private const double RowHeight = 1.2;
+
     // One line key per slot from the line leaving above nine lines (-5) to the last below (4); -2 to 1 are the three-line keys.
     private const string LineKeys = "wxeopcnluv";
 
@@ -729,9 +732,16 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         // The step that fills the tile, 0.32 for three lines, times the spacing field.
         public double Step => LineStep * 3 / Lines * Spacing;
 
-        // Text is sized to its step, never bigger than three lines' text, so a line wrapped onto its most rows stays
-        // inside its own slot whatever the count and spacing: lines closer together need smaller text.
-        public double TextScale => Scale * Math.Min(1, Step / LineStep);
+        // Each layout's size, kept small enough that its rows fit in one step, a row taking 1.2 times its size: a short
+        // line keeps the full size with any count, and only a line wrapping onto more rows shrinks. Three lines' sizes
+        // already fit, so there nothing changes up to the font size field's default.
+        // Rounded down: every word's size travels in each update, and a long fraction would take it past the limit.
+        public double Size(double size, int rows) =>
+            Math.Min(Math.Round(size * Scale, 4), Math.Floor(Step / (RowHeight * rows) * 10000) / 10000);
+
+        // Past three lines a step has no room left for an ad-lib row, so a line with one is drawn smaller, enough for
+        // a one-row line and its ad-lib row to fit; a line without one keeps its full size.
+        public double AdLibZoom(LyricText line) => Lines > 3 && line is { Main.Length: > 0, AdLib.Length: > 0 } ? 1 / (1 + AdLibSize) : 1;
 
         // An even count shows one more line above: the current line sits half a step below the middle.
         public int Above => Lines / 2;
@@ -902,7 +912,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             // Every line also lifts away while the logo takes its place.
             OffsetY = UiValue.From(() => ((Offset() + (look.Lines % 2 == 0 ? 0.5 : 0)) * look.Step) - (look.Still ? 0 : 0.15 * Ease(frame().Logo))),
             // Neighbours at 75% size: the current line stands out by size as well as colour.
-            Zoom = UiValue.From(() => 1 - (0.25 * Math.Min(1, Math.Abs(Offset())))),
+            Zoom = UiValue.From(() => (1 - (0.25 * Math.Min(1, Math.Abs(Offset())))) * look.AdLibZoom(text(frame()))),
             // Lyrics lined up on one side shrink towards that side, so the lines keep one edge.
             OriginX = look.Align == UiComponentAlignments.Start ? UiValue.Of(0.0)
                 : look.Align == UiComponentAlignments.End ? UiValue.Of(1.0) : UiValue.None<double>(),
@@ -924,16 +934,16 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         // line that fits in two left a word alone in the middle and pushed into the next line.
                         // The other lines are never drawn word by word, and without rows l2 and m2 draw what l1 and m
                         // do, so they get three layouts and no rows. Past five lines, each slide would send their text
-                        // three times past the update limit: they get the middle size alone, up to three rows.
+                        // three times past the update limit: they get one layout of two rows, cut after that.
                         Children = slot == 0
                             ?
                             [
-                                Text("l1", 0.11 * look.TextScale, 2, 1), Text("l2", 0.11 * look.TextScale, 2, 2),
-                                Text("m2", 0.085 * look.TextScale, 2, 2), Text("m", 0.085 * look.TextScale, 3, 3), Text("s", 0.065 * look.TextScale, 4, 4),
+                                Text("l1", look.Size(0.11, 1), 1, 1), Text("l2", look.Size(0.11, 2), 2, 2),
+                                Text("m2", look.Size(0.085, 2), 2, 2), Text("m", look.Size(0.085, 3), 3, 3), Text("s", look.Size(0.065, 4), 4, 4),
                             ]
                             : look.Lines > 5
-                                ? [Text("m", 0.085 * look.TextScale, 3, 0)]
-                                : [Text("l1", 0.11 * look.TextScale, 2, 0), Text("m", 0.085 * look.TextScale, 3, 0), Text("s", 0.065 * look.TextScale, 4, 0)],
+                                ? [Text("l2", look.Size(0.11, 2), 2, 0)]
+                                : [Text("l1", look.Size(0.11, 2), 2, 0), Text("m", look.Size(0.085, 3), 3, 0), Text("s", look.Size(0.065, 4), 4, 0)],
                     },
                 },
             ],

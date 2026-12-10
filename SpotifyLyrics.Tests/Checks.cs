@@ -542,8 +542,9 @@ public sealed class Checks
             }
         }
 
-        // However many lines and whatever the spacing, a line's text is never taller for its step than three lines' text,
-        // and the outermost lines stay inside the tile; an even count puts the current line half a step down.
+        // However many lines and whatever the spacing, every layout's rows fit in one step, a short line keeps its full
+        // size, three lines keep their sizes, and the outermost lines stay inside the tile; an even count puts the
+        // current line half a step down.
         {
             var look = typeof(LyricsIntegration).GetNestedType("Look", System.Reflection.BindingFlags.NonPublic)!;
             foreach (var lines in Enumerable.Range(3, 7))
@@ -552,10 +553,21 @@ public sealed class Checks
                 {
                     var shown = Activator.CreateInstance(look, [null, null, false, false, true, null, 1.0, "center", lines, spacing])!;
                     double Get(string name) => Convert.ToDouble(look.GetProperty(name)!.GetValue(shown));
+                    double Size(double size, int rows) => (double)look.GetMethod("Size")!.Invoke(shown, [size, rows])!;
                     var step = Get("Step");
-                    Eq(Get("TextScale") <= (step / 0.32) + 1e-9, true);
+                    foreach (var (size, rows) in new[] { (0.11, 1), (0.11, 2), (0.085, 2), (0.085, 3), (0.065, 4) })
+                    {
+                        Eq(Size(size, rows) * rows * 1.2 <= step + 1e-9, true);
+                        // A line with an ad-lib, zoomed down past three lines, still fits with the ad-lib's row.
+                        var zoom = (double)look.GetMethod("AdLibZoom")!.Invoke(shown, [new LyricText("a", "b")])!;
+                        Eq(lines == 3 || Size(size, rows) * zoom * (rows + 0.65) * 1.2 <= step + 1e-9, true);
+                        Eq(lines > 3 || spacing < 1 || Size(size, rows) == size, true);
+                    }
+
+                    // Up to seven lines a short line keeps the three-line size.
+                    Eq(lines > 7 || spacing < 1 || Size(0.11, 1) == 0.11, true);
                     var outer = Math.Max(Get("Above") - (lines % 2 == 0 ? 0.5 : 0), Get("Below") + (lines % 2 == 0 ? 0.5 : 0));
-                    Eq(spacing > 1 || (outer * step) + (0.32 * Get("TextScale") / 2) <= 0.5, true);
+                    Eq(spacing > 1 || (outer * step) + (step / 2) <= 0.5, true);
                 }
             }
         }
