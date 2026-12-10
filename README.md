@@ -8,7 +8,8 @@
 </a>
 
 A [Macro Deck 3](https://macro-deck.app) widget that shows the synced lyrics of the song playing on Spotify:
-the previous, current and next line, sliding up as the song goes on.
+the previous, current and next line, sliding up as the song goes on. **Lines shown** in the widget's settings shows
+up to 9 lines on a taller widget, and **Line spacing** brings them closer or spreads them apart.
 
 - **Word by word:** when the lyrics source times each word, the current line lights up and each word grows a
   little as it is sung, ad-libs included. Lines of up to 16 words, with up to 8 ad-lib words, are drawn this way;
@@ -62,7 +63,10 @@ Every answer must be the same song (title and artist), and except for Unison, wh
 length to within a few seconds. When versions disagree, the one whose timing others share wins. If none share it,
 the words decide: for a remix or edit, the original song's lyrics are loaded only to tell which version's words
 belong to this song. Of versions that agree, one that times each word is preferred, so it can be drawn word by
-word. You can also pick one source in the widget's **Lyrics source** setting.
+word. You can also pick one source in the widget's **Lyrics source** setting, or **Priority order**: the first
+source that has synced lyrics, in the order of the **Source order** list: LRCLIB, lrc.red, Deezer, YouTube Music,
+Unison, NetEase, KuGou unless you drag them into another order. Untick a source to skip it. The server applies the
+order too.
 
 The comparison runs on the plugin's own server, [`LyricsServer`](LyricsServer), so a song is fetched once for every
 user and a song with wrong lyrics can be fixed there for all; when the server does not answer, the plugin asks the
@@ -86,13 +90,17 @@ Set in the widget's **Song source** setting:
 ### Setting up the Spicetify option
 
 1. Install [Spicetify](https://spicetify.app/docs/getting-started).
-2. Copy [`spicetify/synced-lyrics.js`](spicetify/synced-lyrics.js) to Spicetify's `Extensions` folder:
-   `%appdata%\spicetify\Extensions` on Windows, `~/.config/spicetify/Extensions` on Linux.
-3. Run `spicetify config extensions synced-lyrics.js`, then `spicetify apply`.
+2. In the widget's settings, set **Song source** to **Spotify app with Spicetify** and press **Install extension**.
+   The plugin writes its extension into Spicetify's `Extensions` folder and runs `spicetify config extensions
+   synced-lyrics.js` and `spicetify apply`, which restarts Spotify. **Remove extension** undoes it and keeps your
+   other extensions.
+
+To do it by hand instead, copy [`spicetify/synced-lyrics.js`](spicetify/synced-lyrics.js) to Spicetify's `Extensions`
+folder (`%appdata%\spicetify\Extensions` on Windows, `~/.config/spicetify/Extensions` on Linux), then run the same two
+commands. To remove it, run `spicetify config extensions synced-lyrics.js-` and `spicetify apply`.
 
 The extension connects only to `ws://127.0.0.1:43220` on the same PC. The plugin accepts it only from the Spotify app
-and from programs on the PC, never from a web page. To remove it, run `spicetify config extensions synced-lyrics.js-`
-and `spicetify apply`.
+and from programs on the PC, never from a web page.
 
 ### Setting up the Spotify account option
 

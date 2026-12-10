@@ -25,6 +25,8 @@
     <ItemGroup>
         <Content Include="manifest.json" CopyToOutputDirectory="PreserveNewest" />
         <Content Include="Assets\icon.svg" CopyToOutputDirectory="PreserveNewest" />
+        <!-- The extension the Install button writes into Spicetify's Extensions folder. -->
+        <EmbeddedResource Include="..\spicetify\synced-lyrics.js" LogicalName="synced-lyrics.js" />
     </ItemGroup>
 
 </Project>

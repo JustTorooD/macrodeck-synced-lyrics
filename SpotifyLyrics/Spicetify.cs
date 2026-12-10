@@ -218,3 +218,181 @@ public sealed class SpicetifyPlayback(ILogger logger, int port = SpicetifyPlayba
         server?.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 }
+
+/// <summary>
+/// Puts this plugin's extension into Spicetify, or takes it out, through the user's own spicetify CLI: the same steps
+/// the README lists, so nothing in Spotify changes that the user could not undo with spicetify restore.
+/// </summary>
+public sealed class SpicetifyExtension(ILogger logger)
+{
+    public const string FileName = "synced-lyrics.js";
+
+    // apply rebuilds Spotify's files and restarts it, which takes a while on a slow disk.
+    private static readonly TimeSpan Limit = TimeSpan.FromMinutes(3);
+
+    public static string Script { get; } = ReadScript();
+
+    private static string ReadScript()
+    {
+        using var stream = typeof(SpicetifyExtension).Assembly.GetManifestResourceStream(FileName)
+            ?? throw new InvalidOperationException("The Spicetify extension is missing from the plugin.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    public const string NotFound = "Spicetify was not found on this PC. Install it from spicetify.app first, then press Install again.";
+
+    /// <summary>Writes the extension, turns it on and applies it; the answer is shown to the user as it is.</summary>
+    public async Task<string> InstallAsync(CancellationToken token)
+    {
+        if (Find(SearchFolders()) is not { } cli)
+        {
+            return NotFound;
+        }
+
+        var where = await RunAsync(cli, ["path", "userdata"], token);
+        if (UserData(where.Output) is not { } folder)
+        {
+            return "Spicetify did not say where its folder is. " + Summary(where.Output);
+        }
+
+        try
+        {
+            var extensions = Directory.CreateDirectory(Path.Combine(folder, "Extensions")).FullName;
+            await File.WriteAllTextAsync(Path.Combine(extensions, FileName), Script, token);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Could not write the Spicetify extension");
+            return "Could not write the extension into Spicetify's folder: " + ex.Message;
+        }
+
+        var turnOn = await RunAsync(cli, ["config", "extensions", FileName], token);
+        if (!turnOn.Succeeded)
+        {
+            return "Spicetify did not add the extension. " + Summary(turnOn.Output);
+        }
+
+        var apply = await RunAsync(cli, ["apply"], token);
+        return apply.Succeeded
+            ? "Installed. Spotify restarts with the extension; the lyrics follow it within a few seconds."
+            : "The extension is in place, but spicetify apply failed. " + Summary(apply.Output);
+    }
+
+    /// <summary>Turns the extension off, keeping the user's other extensions, deletes it and applies.</summary>
+    public async Task<string> RemoveAsync(CancellationToken token)
+    {
+        if (Find(SearchFolders()) is not { } cli)
+        {
+            return NotFound;
+        }
+
+        // A name ending in "-" is how the CLI takes one extension out of its list.
+        var turnOff = await RunAsync(cli, ["config", "extensions", FileName + "-"], token);
+        if (!turnOff.Succeeded)
+        {
+            return "Spicetify did not remove the extension. " + Summary(turnOff.Output);
+        }
+
+        if (UserData((await RunAsync(cli, ["path", "userdata"], token)).Output) is { } folder)
+        {
+            try
+            {
+                File.Delete(Path.Combine(folder, "Extensions", FileName));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogInformation(ex, "Could not delete the Spicetify extension file");
+            }
+        }
+
+        var apply = await RunAsync(cli, ["apply"], token);
+        return apply.Succeeded
+            ? "Removed. Spotify restarts without the extension."
+            : "The extension is off, but spicetify apply failed, so Spotify keeps it until it is applied. " + Summary(apply.Output);
+    }
+
+    /// <summary>The spicetify program in the first of these folders that has it, or null.</summary>
+    public static string? Find(IEnumerable<string> folders)
+    {
+        var name = OperatingSystem.IsWindows() ? "spicetify.exe" : "spicetify";
+        return folders.Select(f => Path.Combine(f, name)).FirstOrDefault(File.Exists);
+    }
+
+    // Macro Deck may have started before Spicetify was put on PATH, so the installers' own folders are looked at too.
+    private static IEnumerable<string> SearchFolders()
+    {
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return [
+            .. (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(f => f.Trim('"')).Where(f => f.IndexOfAny(Path.GetInvalidPathChars()) < 0),
+            Path.Combine(local, "spicetify"),
+            Path.Combine(home, "scoop", "shims"),
+            Path.Combine(local, "Microsoft", "WinGet", "Links"),
+            Path.Combine(home, ".spicetify"),
+            Path.Combine(home, ".local", "bin"),
+            "/usr/local/bin",
+            "/usr/bin",
+        ];
+    }
+
+    /// <summary>The folder "spicetify path userdata" printed: its last line that is a full path, or null.</summary>
+    public static string? UserData(string output) =>
+        output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .LastOrDefault(Path.IsPathFullyQualified);
+
+    // The CLI's own words, a few lines at most, for the message the user sees.
+    private static string Summary(string output)
+    {
+        var lines = output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(l => !l.StartsWith("spicetify v", StringComparison.OrdinalIgnoreCase)).TakeLast(3);
+        return string.Join(" ", lines) is { Length: > 0 } text ? text : "It gave no reason.";
+    }
+
+    private async Task<(bool Succeeded, string Output)> RunAsync(string cli, string[] arguments, CancellationToken token)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(cli)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            CreateNoWindow = true,
+        };
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(Limit);
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(start)!;
+            // The CLI asks before some steps; a closed input answers no instead of waiting forever.
+            process.StandardInput.Close();
+            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+            var error = process.StandardError.ReadToEndAsync(timeout.Token);
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                process.Kill(entireProcessTree: true);
+                token.ThrowIfCancellationRequested();
+                return (false, "spicetify did not finish within 3 minutes.");
+            }
+
+            var text = (await output) + "\n" + (await error);
+            logger.LogInformation("spicetify {Arguments} exited with {Code}", string.Join(' ', arguments), process.ExitCode);
+            return (process.ExitCode == 0, text);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            logger.LogWarning(ex, "Could not run spicetify");
+            return (false, "Could not run spicetify: " + ex.Message);
+        }
+    }
+}

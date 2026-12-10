@@ -24,14 +24,26 @@ public sealed class Checks
         var l = Lyrics.Parse("[ar:X]\n[00:10.50]one (hey)\r\n[00:20.00][01:05.25]two\n[00:30.00]\nplain");
         Eq(l.Count, 4);
         Eq(l[2].Text, T(Lyrics.Instrumental));
-        Eq(Lyrics.FrameAt(l, 0), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), 1));
-        Eq(Lyrics.FrameAt(l, 15), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two"), 1));
+        static LyricsFrame Near(LyricsFrame f) => f with { Back5 = LyricText.Empty, Back4 = LyricText.Empty, Back3 = LyricText.Empty, Ahead2 = LyricText.Empty, Ahead3 = LyricText.Empty, Ahead4 = LyricText.Empty };
+        Eq(Near(Lyrics.FrameAt(l, 0)), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), 1));
+        Eq(Near(Lyrics.FrameAt(l, 15)), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two"), 1));
         // A line slides in just before its time; its words still light at their own times.
         Eq(Lyrics.FrameAt(l, 20 - Lyrics.LineLeadSeconds).Progress, 0.0);
         Eq(Lyrics.FrameAt(l, 19.7).Current, new("one", "hey"));
         Eq(Lyrics.FrameAt(l, 19.8).Current, T("two"));
         Eq(Lyrics.FrameAt([new(0, T("a")), new(1, new LyricText("b", "", [new LyricWord(1, 1.5, "b")]))], 0.9).Clock, 0.9);
         Eq(Lyrics.FrameAt(l, 99).Outgoing, T("two"));
+        // The Install button writes the extension bundled in the plugin, and finds Spicetify's folder in what the CLI prints.
+        Eq(SpicetifyExtension.Script.Contains(SpicetifyPlayback.DefaultPort.ToString(System.Globalization.CultureInfo.InvariantCulture)), true);
+        Eq(SpicetifyExtension.Script, File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "spicetify", "synced-lyrics.js")));
+        var userData = Path.Combine(Path.GetTempPath(), "spicetify");
+        Eq(SpicetifyExtension.UserData("spicetify v2.46.7\r\n" + userData + "\r\n"), userData);
+        Eq(SpicetifyExtension.UserData("error: no config"), null);
+        Eq(SpicetifyExtension.Find([Path.Combine(Path.GetTempPath(), "no-spicetify-here")]), null);
+        // Lines further out, for a widget showing more than three.
+        Eq(Lyrics.FrameAt(l, 0).At(2), T("two"));
+        Eq(Lyrics.FrameAt(l, 99).At(-3), l[^4].Text);
+        Eq(Lyrics.FrameAt(l, 99).At(-5), LyricText.Empty);
 
         // Enhanced LRC: "<mm:ss>" before a word is when it starts; a stamp out of order never goes back, the last word
         // ends with the next line or a second after it starts, and a stamp closing the line ends its last word.
@@ -127,6 +139,28 @@ public sealed class Checks
         Eq(Lyrics.Pick([C("kugou", early), C("ytmusic", full), C("lrclib", Lyrics.Parse(Lrc(1, 50, " (x)")))])?.Source, "ytmusic");
         Eq(Lyrics.Pick([C("kugou", early), C("deezer", []), C("lrclib", full)])?.Source, "lrclib"); // no agreement: lrclib first
         Eq(Lyrics.Pick([C("kugou", early)])?.Source, "kugou");                                      // a chosen single source is used
+        // Priority order: the first source in the order with synced lyrics, whatever the others agree on.
+        Eq(Lyrics.First([C("lrclib", []), C("kugou", early), C("ytmusic", full)], ["lrclib", "kugou", "ytmusic"])?.Source, "kugou");
+        Eq(Lyrics.First([C("lrclib", [])], LyricsChoices.DefaultOrder), null);
+        // A custom order travels in the choice and tries only its sources; the default order, an unknown source or a repeat
+        // reads back the same way every time.
+        Eq(LyricsChoices.Read("priority:netease,lrclib,netease,nope"), "priority:netease,lrclib");
+        Eq(LyricsChoices.Read("priority:" + string.Join(",", LyricsChoices.DefaultOrder)), LyricsChoices.Priority);
+        Eq(LyricsChoices.Read("priority:nope"), LyricsChoices.Priority);
+        Eq(LyricsChoices.Ordered(["kugou"]), "priority:kugou");
+        Eq(LyricsChoices.Ordered([]), LyricsChoices.Priority);
+        Eq(string.Join(",", LyricsChoices.Order("priority:kugou,lrclib,lrcred,deezer,ytmusic,unison,netease")!), "kugou,lrclib,lrcred,deezer,ytmusic,unison,netease");
+        Eq(LyricsChoices.Order(LyricsChoices.Auto), null);
+        // The widget reads its order from the one list, or before that was saved, from the contributor's build's seven fields.
+        {
+            var choiceFor = typeof(LyricsIntegration).GetMethod("ChoiceFor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            string Choice(string json) => (string)choiceFor.Invoke(null, [System.Text.Json.JsonDocument.Parse(json).RootElement, null])!;
+            Eq(Choice("""{"lyricsSource":"priority","providerOrder":["netease","deezer"]}"""), "priority:netease,deezer");
+            Eq(Choice("""{"lyricsSource":"priority","providerPriority1":"kugou","providerPriority2":"kugou"}"""), "priority:kugou,lrclib,lrcred,deezer,ytmusic,unison,netease");
+            Eq(Choice("""{"lyricsSource":"priority"}"""), LyricsChoices.Priority);
+            Eq(Choice("""{"lyricsSource":"auto","providerOrder":["netease"]}"""), LyricsChoices.Auto);
+        }
+        Eq(LyricsCache.KeyFor(new Track("a", "b", "", TimeSpan.FromSeconds(1)), LyricsChoices.Read("priority:kugou")) != LyricsCache.KeyFor(new Track("a", "b", "", TimeSpan.FromSeconds(1)), LyricsChoices.Priority), true);
         Eq(Lyrics.Pick([C("deezer", []), C("lrclib", [])]), null);
         // Each lrclib upload keeping the timing is a vote: four outweigh two sources sharing another edit's timing,
         // as for "soak city (do it)"; a single upload does not.
@@ -447,10 +481,14 @@ public sealed class Checks
 
         // What the widget sends must pass Macro Deck's own message checks: at most 32 levels deep, and each update well under
         // the 64 KB limit ("session.ping" is any type the reader knows; it checks every message alike). A new line of sixteen long words (Lyrics.MaxWordsByWord) with eight ad-lib words (Lyrics.MaxAdLibWordsByWord), in a picked font and colour, is the largest.
+        // More lines add more, each long with an ad-lib, all changing at once as the lines slide: five is the most with
+        // three layouts for the lines around the current one, nine the most with one.
+        foreach (var visible in new[] { 3, 5, 9 })
         {
             var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
             var surface = System.Text.Json.JsonSerializer.Deserialize<MacroDeck.Ui.Model.Surfaces.UiSurface>(
-                """{"kind":"widget","sessionMode":"shared","attributes":{"widgetType":"x","data":{"fontFaceId":"arial-400-5-oblique","textColor":"#22c55e","backgroundColor":"transparent","fontSize":21}}}""",
+                """{"kind":"widget","sessionMode":"shared","attributes":{"widgetType":"x","data":{"fontFaceId":"arial-400-5-oblique","textColor":"#22c55e","backgroundColor":"transparent","fontSize":21,"visibleLines":"""
+                + visible + "}}}",
                 options)!;
             IReadOnlyList<LyricWord> Each(string text, double at) => [.. text.Split(' ').Select((w, i) => new LyricWord(at + (i * 0.3), at + (i * 0.3) + 0.3, w))];
             LyricText Timed(string text, double at) => new(text, "", Each(text, at));
@@ -459,7 +497,20 @@ public sealed class Checks
             var longest = Timed("everything everybody wanted somewhere tonight beautiful remember forever together whatever happened yesterday wonderful understand everywhere celebrate", 8)
                 with { AdLib = adLibs, AdLibWords = Each(adLibs, 8.1) };
             var shorter = Timed("I've been on my own for long enough", 0);
-            var state = new MacroDeck.Ui.Runtime.UiState<LyricsFrame>(new(LyricText.Empty, LyricText.Empty, shorter, longest, 1, Clock: 0.5));
+            var outer = 0;
+            LyricsFrame Full(LyricsFrame f)
+            {
+                if (visible == 3)
+                {
+                    return f;
+                }
+
+                var o = new LyricText((outer++ % 2 == 0 ? "everything everybody wanted somewhere tonight beautiful " : "remember forever together whatever happened yesterday ")
+                    + "wonderful understand everywhere celebrate everything everybody wanted somewhere", adLibs);
+                return f with { Back5 = o, Back4 = o, Back3 = o, Ahead2 = o, Ahead3 = o, Ahead4 = o, Outgoing = f.Outgoing.Main.Length > 0 ? f.Outgoing : o };
+            }
+
+            var state = new MacroDeck.Ui.Runtime.UiState<LyricsFrame>(Full(new(LyricText.Empty, LyricText.Empty, shorter, longest, 1, Clock: 0.5)));
             var tile = typeof(LyricsIntegration).GetMethod("Tile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
                 .Invoke(null, [surface, (Func<LyricsFrame>)(() => state.Value)])!;
             using var view = new MacroDeck.Ui.Runtime.UiView(surface, (MacroDeck.Ui.Dsl.UiElement)tile);
@@ -469,7 +520,7 @@ public sealed class Checks
             var alone = new LyricText("", aloneLibs, null, Each(aloneLibs, 20));
             foreach (var frame in new[] { state.Value with { Clock = 1.0 }, new LyricsFrame(LyricText.Empty, shorter, longest, LyricText.Empty, 0.3, Clock: 8.2), new LyricsFrame(shorter, longest, alone, LyricText.Empty, 0.3, Clock: 20.2) })
             {
-                state.Value = frame;
+                state.Value = Full(frame);
                 foreach (var patch in view.DrainPatches())
                 {
                     Sendable(new { sessionId = "s", patch });
@@ -488,6 +539,24 @@ public sealed class Checks
                 Eq(read.Succeeded ? "" : read.Error?.ToString(), "");
                 // 62 KB: the five layouts put this worst case near 60 KB, and 2 KB stay spare under the hard limit.
                 Eq(bytes.Length < 62 * 1024, true);
+            }
+        }
+
+        // However many lines and whatever the spacing, a line's text is never taller for its step than three lines' text,
+        // and the outermost lines stay inside the tile; an even count puts the current line half a step down.
+        {
+            var look = typeof(LyricsIntegration).GetNestedType("Look", System.Reflection.BindingFlags.NonPublic)!;
+            foreach (var lines in Enumerable.Range(3, 7))
+            {
+                foreach (var spacing in new[] { 0.5, 0.75, 1, 1.5 })
+                {
+                    var shown = Activator.CreateInstance(look, [null, null, false, false, true, null, 1.0, "center", lines, spacing])!;
+                    double Get(string name) => Convert.ToDouble(look.GetProperty(name)!.GetValue(shown));
+                    var step = Get("Step");
+                    Eq(Get("TextScale") <= (step / 0.32) + 1e-9, true);
+                    var outer = Math.Max(Get("Above") - (lines % 2 == 0 ? 0.5 : 0), Get("Below") + (lines % 2 == 0 ? 0.5 : 0));
+                    Eq(spacing > 1 || (outer * step) + (0.32 * Get("TextScale") / 2) <= 0.5, true);
+                }
             }
         }
 
