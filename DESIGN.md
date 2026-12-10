@@ -88,7 +88,10 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 - At least 2 columns wide; a narrower tile says so instead of squeezing the lyrics. Requested ("2 spaces").
 - Lines sit 0.32 of the tile's height apart: three lines with room for a two-line wrap each.
 - Lines shown (3 to 9) and line spacing divide the same height: the step is 0.96 of the tile over the count, times the
-  spacing. Text is sized to its step, never larger than with three lines, so a line wrapped onto its most rows stays in
-  its slot; ported from a contributor's build where long lines ran into each other at seven lines. An even count shows
-  the extra line above. Past five lines, the lines around the current one keep a single size, the middle one: their
-  text in three layouts would take a slide past Macro Deck's 64 KB update limit.
+  spacing. Each layout's size is capped so its rows, at 1.2 times the size each, fit in one step: a short line keeps
+  the three-line size up to seven lines, and only a line wrapping onto more rows shrinks; ported from a contributor's
+  build where long lines ran into each other at seven lines. Scaling every size by three over the count kept room for
+  a two-row wrap at the large size on every line and made seven lines too small to read ("the fonts seem really small").
+  Past three lines a line with an ad-lib is zoomed to 1/1.65, so a one-row line and its ad-lib row still fit. An even
+  count shows the extra line above. Past five lines, the lines around the current one keep one layout of two rows:
+  their text in three layouts would take a slide past Macro Deck's 64 KB update limit.
