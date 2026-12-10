@@ -35,6 +35,21 @@ public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricTe
 {
     public const double LogoSeconds = 0.6;
 
+    // The lines further out, for a widget showing more than three: named, so two frames still compare by value.
+    public LyricText Back5 { get; init; } = LyricText.Empty;
+    public LyricText Back4 { get; init; } = LyricText.Empty;
+    public LyricText Back3 { get; init; } = LyricText.Empty;
+    public LyricText Ahead2 { get; init; } = LyricText.Empty;
+    public LyricText Ahead3 { get; init; } = LyricText.Empty;
+    public LyricText Ahead4 { get; init; } = LyricText.Empty;
+
+    /// <summary>The line this many lines from the current one, -5 (leaving above nine lines) to 4.</summary>
+    public LyricText At(int slot) => slot switch
+    {
+        -5 => Back5, -4 => Back4, -3 => Back3, -2 => Outgoing, -1 => Previous, 0 => Current,
+        1 => Next, 2 => Ahead2, 3 => Ahead3, 4 => Ahead4, _ => LyricText.Empty,
+    };
+
     /// <summary>Moves the logo amount toward its target by the time that has passed.</summary>
     public static double StepLogo(double logo, bool playing, TimeSpan elapsed)
     {
@@ -641,6 +656,10 @@ public static partial class Lyrics
     /// a version whose lines barely appear in any other, nor in <paramref name="reference"/> (the original song's
     /// lyrics, for a remix), is another song's lyrics uploaded under this title. Null when there is none.
     /// </summary>
+    /// <summary>The first source in <paramref name="order"/> with synced lyrics, or null when none has them.</summary>
+    public static LyricsCandidate? First(IReadOnlyList<LyricsCandidate> candidates, IEnumerable<string> order) =>
+        order.Select(source => candidates.FirstOrDefault(c => c.Source == source && c.Lines.Count > 0)).FirstOrDefault(c => c is not null);
+
     public static LyricsCandidate? Pick(IReadOnlyList<LyricsCandidate> candidates, IReadOnlyList<LyricLine>? reference = null)
     {
         var usable = candidates.Where(c => c.Lines.Count > 0).ToList();
@@ -808,7 +827,11 @@ public static partial class Lyrics
         // The song's position only while a word of this line is still growing or settling, so a finished line stops sending updates.
         LyricWord[] timed = index >= 0 ? [.. lines[index].Text.Words ?? [], .. lines[index].Text.AdLibWords ?? []] : Array.Empty<LyricWord>();
         var clock = timed.Length > 0 && seconds < timed.Max(w => w.End) + WordSettleSeconds ? seconds : -1;
-        return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), eased, Clock: clock);
+        return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), eased, Clock: clock)
+        {
+            Back5 = At(index - 5), Back4 = At(index - 4), Back3 = At(index - 3),
+            Ahead2 = At(index + 2), Ahead3 = At(index + 3), Ahead4 = At(index + 4),
+        };
 
         // The slot just before the first line is the intro.
         LyricText At(int i) =>

@@ -20,9 +20,12 @@ namespace SpotifyLyrics;
 
 public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider, IUiProvider
 {
-    // Distance between two lines, as a fraction of the tile's height.
+    // Distance between two lines, as a fraction of the tile's height, for three lines.
     // 0.32: three lines fit the tile with room for each to wrap onto two lines (see DESIGN.md, Layout).
     private const double LineStep = 0.32;
+
+    // One line key per slot from the line leaving above nine lines (-5) to the last below (4); -2 to 1 are the three-line keys.
+    private const string LineKeys = "wxeopcnluv";
 
     // How much bigger a word is drawn at the top of its growth: enough to see, small enough that the room its row keeps
     // for it stays a fifth of a word.
@@ -62,6 +65,14 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string DelayKey = "lyricsDelay";
     private const string RomanizeKey = "romanize";
     private const string AnimationKey = "animation";
+    private const string VisibleLinesKey = "visibleLines";
+    private const string LineSpacingKey = "lineSpacingPercent";
+
+    private const string OrderKey = "providerOrder";
+
+    // providerPriority1 to providerPriority7: the contributor's build kept the order in seven fields; read when
+    // providerOrder was never saved, so its users keep their order.
+    private static string OldOrderKey(int index) => FormattableString.Invariant($"providerPriority{index + 1}");
 
     // Macro Deck's own key: it runs the actions stored there when the tile is pressed, as for a button.
     private const string FlowsKey = "flows";
@@ -77,6 +88,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private readonly SpotifyAccount _account;
     private readonly SpotifyPlayback _spotify;
     private readonly SpicetifyPlayback _spicetify;
+    private readonly SpicetifyExtension _extension;
     private readonly Dictionary<string, LyricsEngine> _engines = [];
 
     // Which engine each placed tile shows, so a press on a tile reports that tile's song.
@@ -100,6 +112,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         _account = new SpotifyAccount(logger);
         _spotify = new SpotifyPlayback(_account, logger);
         _spicetify = new SpicetifyPlayback(logger);
+        _extension = new SpicetifyExtension(logger);
         Actions = [new ReportAction(this)];
     }
 
@@ -127,12 +140,15 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             new WidgetTypeDescriptor(
                 "lyrics",
                 LocalizedText.FromLiteral("Synced Lyrics for Spotify"),
-                LocalizedText.FromLiteral("Synced lyrics: previous, current and next line. At least 2 columns wide."),
+                LocalizedText.FromLiteral("Synced lyrics: 3 to 9 lines around the current one. At least 2 columns wide."),
                 DataSchema: """
                     {"type":"object","properties":{
                       "backgroundColor":{"type":"string"},"border":{"type":"object"},
                       "songSource":{"type":"string"},"lyricsSource":{"type":"string"},"spotifyClientId":{"type":"string"},
-                      "reduceMotion":{"type":"boolean"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},
+                      "reduceMotion":{"type":"boolean"},"providerOrder":{"type":"array","items":{"type":"string"}},
+                      "providerPriority1":{"type":"string"},"providerPriority2":{"type":"string"},"providerPriority3":{"type":"string"},"providerPriority4":{"type":"string"},
+                      "providerPriority5":{"type":"string"},"providerPriority6":{"type":"string"},"providerPriority7":{"type":"string"},
+                      "visibleLines":{"type":"number"},"lineSpacingPercent":{"type":"number"},"wordSync":{"type":"boolean"},"textColor":{"type":"string"},
                       "lyricsDelay":{"type":"number"},"romanize":{"type":"boolean"},"animation":{"type":"string"},"flows":{"type":"array"},"fontFaceId":{"type":"string"},"fontSize":{"type":"number"},"textAlign":{"type":"string"}}}
                     """,
                 HasConfiguration: true)
@@ -245,7 +261,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private LyricsEngine EngineFor(JsonElement data)
     {
         var song = SongSources.Read(ReadString(data, SongSourceKey));
-        var choice = LyricsChoices.Read(ReadString(data, LyricsSourceKey));
+        var choice = ChoiceFor(data);
         var delay = ReadDelay(data);
         var romanize = ReadBool(data, RomanizeKey, false);
         var animation = Animations.Read(ReadString(data, AnimationKey));
@@ -294,6 +310,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var choice = new UiState<string>(LyricsChoices.Read(ReadString(data, LyricsSourceKey)));
         var clientId = new UiState<string>(ReadString(data, ClientIdKey) ?? "");
         var pastedAddress = new UiState<string>("");
+        var spicetifyStatus = new UiState<string>("");
         var status = new UiState<string>(_account.IsConnected ? "Connected to Spotify." : "Not connected.");
         var reduceMotion = new UiState<bool>(ReadBool(data, ReduceMotionKey, false));
         var wordSync = new UiState<bool>(ReadBool(data, WordSyncKey, true));
@@ -301,6 +318,11 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         var delay = new UiState<double>(ReadDelay(data));
         var romanize = new UiState<bool>(ReadBool(data, RomanizeKey, false));
         var animation = new UiState<string>(Animations.Read(ReadString(data, AnimationKey)));
+        var order = new UiState<IReadOnlyList<string>>(LyricsChoices.Order(ChoiceFor(data, LyricsChoices.Priority))!);
+        IReadOnlyList<UiOption> sourceOptions = [.. LyricsChoices.All.Where(c => LyricsChoices.DefaultOrder.Contains(c.Id))
+            .Select(c => UiOption.Of(c.Id, LocalizedText.FromLiteral(c.Label)))];
+        var visibleLines = new UiState<double>(ReadVisibleLines(data));
+        var lineSpacing = new UiState<double>(ReadLineSpacing(data) * 100);
         var flows = new UiState<JsonElement>(data.ValueKind == JsonValueKind.Object && data.TryGetProperty(FlowsKey, out var stored)
             ? stored.Clone()
             : JsonDocument.Parse("[]").RootElement.Clone());
@@ -334,13 +356,54 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {
                         Key = "spicetifySetup",
                         Condition = () => song.Value == SongSources.Spicetify,
-                        Content = () => new UiProse
+                        Content = () => new UiConfigStack
                         {
-                            Key = "spicetifyHelp",
-                            Text = "Exact timing from the Spotify app on this PC, through Spicetify (spicetify.app). "
-                                + "Add this plugin's extension, synced-lyrics.js from the plugin's GitHub page, to Spicetify's Extensions folder, "
-                                + "then run: spicetify config extensions synced-lyrics.js, and spicetify apply. "
-                                + $"The extension talks only to this PC, on port {SpicetifyPlayback.DefaultPort}.",
+                            Key = "spicetify",
+                            Children =
+                            [
+                                new UiProse
+                                {
+                                    Key = "spicetifyHelp",
+                                    Text = "Exact timing from the Spotify app on this PC, through Spicetify (spicetify.app), which must be installed first. "
+                                        + "Install extension adds this plugin's extension to Spicetify and restarts Spotify with it; Remove extension takes it out again. "
+                                        + $"The extension talks only to this PC, on port {SpicetifyPlayback.DefaultPort}.",
+                                },
+                                new UiConfigStack
+                                {
+                                    Key = "spicetifyButtons",
+                                    Direction = "horizontal",
+                                    Children =
+                                    [
+                                        new UiConfigButton
+                                        {
+                                            Key = "spicetifyInstall",
+                                            Label = "Install extension",
+                                            Events =
+                                            [
+                                                UiEventHandler.OnAsync(UiConfigEvents.Activate, async token =>
+                                                {
+                                                    spicetifyStatus.Value = "Installing; Spotify restarts when it is done.";
+                                                    spicetifyStatus.Value = await _extension.InstallAsync(token);
+                                                }),
+                                            ],
+                                        },
+                                        new UiConfigButton
+                                        {
+                                            Key = "spicetifyRemove",
+                                            Label = "Remove extension",
+                                            Events =
+                                            [
+                                                UiEventHandler.OnAsync(UiConfigEvents.Activate, async token =>
+                                                {
+                                                    spicetifyStatus.Value = "Removing; Spotify restarts when it is done.";
+                                                    spicetifyStatus.Value = await _extension.RemoveAsync(token);
+                                                }),
+                                            ],
+                                        },
+                                    ],
+                                },
+                                new UiProse { Key = "spicetifyStatus", Text = UiText.From(() => spicetifyStatus.Value) },
+                            ],
                         },
                     },
                     new UiWhen
@@ -429,6 +492,15 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                             [.. LyricsChoices.All.Select(c => UiOption.Of(c.Id, LocalizedText.FromLiteral(c.Label)))]),
                         Binding = Bind.To(choice),
                     },
+                    new UiMultiSelectInput
+                    {
+                        Key = OrderKey,
+                        Label = "Source order",
+                        Description = "For Priority order: the first source here that has synced lyrics is used. Drag to reorder; untick a source to skip it.",
+                        Options = UiValue.Of(sourceOptions),
+                        Reorderable = UiValue.Of(true),
+                        Binding = Bind.To(order),
+                    },
                     new UiNumberInput
                     {
                         Key = DelayKey,
@@ -439,6 +511,28 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         Step = UiValue.Of(0.1),
                         ShowSlider = UiValue.Of(true),
                         Binding = Bind.To(delay),
+                    },
+                    new UiNumberInput
+                    {
+                        Key = VisibleLinesKey,
+                        Label = "Lines shown",
+                        Description = "3 to 9 lines. More lines need a taller widget: the text gets smaller to fit. An even count shows one more line above the current one.",
+                        Min = UiValue.Of((double)MinLines),
+                        Max = UiValue.Of((double)MaxLines),
+                        Step = UiValue.Of(1.0),
+                        ShowSlider = UiValue.Of(true),
+                        Binding = Bind.To(visibleLines),
+                    },
+                    new UiNumberInput
+                    {
+                        Key = LineSpacingKey,
+                        Label = "Line spacing (%)",
+                        Description = "100 fills the widget. Lower brings the lines closer, with smaller text so they never overlap; higher spreads them apart.",
+                        Min = UiValue.Of(50.0),
+                        Max = UiValue.Of(150.0),
+                        Step = UiValue.Of(5.0),
+                        ShowSlider = UiValue.Of(true),
+                        Binding = Bind.To(lineSpacing),
                     },
                     new UiBooleanInput
                     {
@@ -586,6 +680,38 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             ? Math.Round(Math.Clamp(value.GetDouble(), -5, 5), 1)
             : 0;
 
+    // Priority carries the saved source order; before one is saved, the old seven fields, each source left out of them
+    // last as that build did; with neither, the default order.
+    private static string ChoiceFor(JsonElement data, string? choice = null)
+    {
+        choice ??= LyricsChoices.Read(ReadString(data, LyricsSourceKey));
+        if (choice != LyricsChoices.Priority)
+        {
+            return choice;
+        }
+
+        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty(OrderKey, out var saved) && saved.ValueKind == JsonValueKind.Array)
+        {
+            return LyricsChoices.Ordered(saved.EnumerateArray().Select(s => s.ValueKind == JsonValueKind.String ? s.GetString() : null));
+        }
+
+        return LyricsChoices.Ordered(LyricsChoices.DefaultOrder.Select((_, i) => ReadString(data, OldOrderKey(i))).Concat(LyricsChoices.DefaultOrder));
+    }
+
+    private const int MinLines = 3;
+    private const int MaxLines = 9;
+
+    private static int ReadVisibleLines(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object && data.TryGetProperty(VisibleLinesKey, out var value) && value.ValueKind == JsonValueKind.Number
+            ? (int)Math.Clamp(Math.Round(value.GetDouble()), MinLines, MaxLines)
+            : MinLines;
+
+    // The spacing as a share of the one that fills the tile, in the field's 5% steps.
+    private static double ReadLineSpacing(JsonElement data) =>
+        data.ValueKind == JsonValueKind.Object && data.TryGetProperty(LineSpacingKey, out var value) && value.ValueKind == JsonValueKind.Number
+            ? Math.Round(Math.Clamp(value.GetDouble(), 50, 150) / 5) / 20
+            : 1;
+
     private static string? ReadString(JsonElement data, string key) =>
         data.ValueKind == JsonValueKind.Object && data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
@@ -598,7 +724,20 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     /// Scale and Align come from the font size and text align fields.
     /// </summary>
     private sealed record Look(string? Primary, string? Secondary, bool Shadow, bool Still, bool ByWord, string? Font,
-        double Scale = 1, string Align = UiComponentAlignments.Center);
+        double Scale = 1, string Align = UiComponentAlignments.Center, int Lines = 3, double Spacing = 1)
+    {
+        // The step that fills the tile, 0.32 for three lines, times the spacing field.
+        public double Step => LineStep * 3 / Lines * Spacing;
+
+        // Text is sized to its step, never bigger than three lines' text, so a line wrapped onto its most rows stays
+        // inside its own slot whatever the count and spacing: lines closer together need smaller text.
+        public double TextScale => Scale * Math.Min(1, Step / LineStep);
+
+        // An even count shows one more line above: the current line sits half a step below the middle.
+        public int Above => Lines / 2;
+
+        public int Below => (Lines - 1) / 2;
+    }
 
     // Macro Deck's font size is in points, 14 by default for a button's label; the lyrics grow or shrink by the same
     // ratio. Kept to half and one and a half times: past that the lines run into each other.
@@ -631,7 +770,9 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             ByWord: ReadBool(data, WordSyncKey, true),
             Font: appearance.FontFaceId is { Length: > 0 } font ? font : null,
             Scale: ScaleFor(appearance.FontSize),
-            Align: AlignFor(appearance.TextAlign));
+            Align: AlignFor(appearance.TextAlign),
+            Lines: ReadVisibleLines(data),
+            Spacing: ReadLineSpacing(data));
         // Keys along the lyrics are one or two letters: every update names a node by its whole path of keys, and a line
         // drawn word by word has a node for each word in each of its five layouts.
         var root = Root(surface, frame, look) with { Fill = true };
@@ -675,12 +816,11 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     Key = "s",
                     // The lines sit straight in the stage: each wrapper around them is two more levels in the tree
                     // Macro Deck receives, which may be at most 32 levels deep, and a line drawn word by word is deep.
+                    // Only the slots shown get a line: three lines send what they always did.
                     Children =
                     [
-                        Line(surface, look, "o", -2, frame, f => f.Outgoing),
-                        Line(surface, look, "p", -1, frame, f => f.Previous),
-                        Line(surface, look, "c", 0, frame, f => f.Current),
-                        Line(surface, look, "n", 1, frame, f => f.Next),
+                        .. Enumerable.Range(-look.Above - 1, look.Lines + 1)
+                            .Select(slot => Line(surface, look, LineKeys[slot + 5].ToString(), slot, frame, f => f.At(slot))),
                         Logo(frame, look),
                     ],
                 },
@@ -760,7 +900,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         {
             Key = key,
             // Every line also lifts away while the logo takes its place.
-            OffsetY = UiValue.From(() => (Offset() * LineStep) - (look.Still ? 0 : 0.15 * Ease(frame().Logo))),
+            OffsetY = UiValue.From(() => ((Offset() + (look.Lines % 2 == 0 ? 0.5 : 0)) * look.Step) - (look.Still ? 0 : 0.15 * Ease(frame().Logo))),
             // Neighbours at 75% size: the current line stands out by size as well as colour.
             Zoom = UiValue.From(() => 1 - (0.25 * Math.Min(1, Math.Abs(Offset())))),
             // Lyrics lined up on one side shrink towards that side, so the lines keep one edge.
@@ -772,7 +912,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = "f",
                     // And fades away with the lift.
-                    Opacity = UiValue.From(() => Fade(Math.Abs(Offset())) * (1 - Ease(frame().Logo))),
+                    Opacity = UiValue.From(() => Fade(Math.Abs(Offset()), slot < 0 ? look.Above : look.Below) * (1 - Ease(frame().Logo))),
                     // Wrapped text does not shrink, so the first layout that needs no ellipsis is drawn.
                     Child = new UiFirstFit
                     {
@@ -782,11 +922,18 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         // A line drawn word by word cannot wrap, so it is split into rows: one row at the large size first.
                         // Rows are split evenly, so a size gets its two-row layout before three rows: three rows of a
                         // line that fits in two left a word alone in the middle and pushed into the next line.
-                        Children =
-                        [
-                            Text("l1", 0.11 * look.Scale, 2, 1), Text("l2", 0.11 * look.Scale, 2, 2),
-                            Text("m2", 0.085 * look.Scale, 2, 2), Text("m", 0.085 * look.Scale, 3, 3), Text("s", 0.065 * look.Scale, 4, 4),
-                        ],
+                        // The other lines are never drawn word by word, and without rows l2 and m2 draw what l1 and m
+                        // do, so they get three layouts and no rows. Past five lines, each slide would send their text
+                        // three times past the update limit: they get the middle size alone, up to three rows.
+                        Children = slot == 0
+                            ?
+                            [
+                                Text("l1", 0.11 * look.TextScale, 2, 1), Text("l2", 0.11 * look.TextScale, 2, 2),
+                                Text("m2", 0.085 * look.TextScale, 2, 2), Text("m", 0.085 * look.TextScale, 3, 3), Text("s", 0.065 * look.TextScale, 4, 4),
+                            ]
+                            : look.Lines > 5
+                                ? [Text("m", 0.085 * look.TextScale, 3, 0)]
+                                : [Text("l1", 0.11 * look.TextScale, 2, 0), Text("m", 0.085 * look.TextScale, 3, 0), Text("s", 0.065 * look.TextScale, 4, 0)],
                     },
                 },
             ],
@@ -993,8 +1140,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         };
     }
 
-    // Full strength up to one slot away; only a line leaving or arriving beyond that fades.
-    private static double Fade(double distance) => distance <= 1 ? 1 : Math.Max(0, 2 - distance);
+    // Full strength up to the last slot shown on that side; only a line leaving or arriving beyond it fades.
+    private static double Fade(double distance, int shown) => distance <= shown ? 1 : Math.Max(0, shown + 1 - distance);
 
     /// <summary>The device that pressed the latest button, so a link opens in that device's browser.</summary>
     private sealed class OriginHolder

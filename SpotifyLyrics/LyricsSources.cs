@@ -6,10 +6,11 @@ namespace SpotifyLyrics;
 
 public sealed record Track(string Title, string Artist, string Album, TimeSpan Duration);
 
-/// <summary>Where lyrics come from: every source compared, or one source only.</summary>
+/// <summary>Where lyrics come from: every source compared, the first source with lyrics in an order, or one source only.</summary>
 public static class LyricsChoices
 {
     public const string Auto = "auto";
+    public const string Priority = "priority";
     public const string Lrclib = "lrclib";
     public const string Unison = "unison";
     public const string LrcRed = "lrcred";
@@ -21,6 +22,7 @@ public static class LyricsChoices
     public static readonly (string Id, string Label)[] All =
     [
         (Auto, "Automatic: compare every source"),
+        (Priority, "Priority order: first source with lyrics"),
         ("deezer", "Deezer"),
         ("ytmusic", "YouTube Music"),
         (LrcRed, "lrc.red"),
@@ -30,7 +32,27 @@ public static class LyricsChoices
         ("kugou", "KuGou"),
     ];
 
-    public static string Read(string? id) => All.Any(c => c.Id == id) ? id! : Auto;
+    /// <summary>The sources in the order Priority tries them when the user keeps the default.</summary>
+    public static readonly string[] DefaultOrder = [Lrclib, LrcRed, "deezer", "ytmusic", Unison, Netease, "kugou"];
+
+    // A custom order travels inside the choice, "priority:" and its sources, so the saved lyrics, the server's
+    // answer and a report each follow the order without a field of their own.
+    public static string Read(string? id) =>
+        id is not null && id.StartsWith(Priority + ":", StringComparison.Ordinal) ? Ordered(id[(Priority.Length + 1)..].Split(','))
+        : All.Any(c => c.Id == id) ? id! : Auto;
+
+    /// <summary>The priority choice that tries only these sources, in this order; none known means the default order.</summary>
+    public static string Ordered(IEnumerable<string?> sources)
+    {
+        string[] order = [.. sources.OfType<string>().Where(DefaultOrder.Contains).Distinct()];
+        return order.Length == 0 || order.SequenceEqual(DefaultOrder) ? Priority : Priority + ":" + string.Join(",", order);
+    }
+
+    /// <summary>The order a priority choice tries the sources in, or null for any other choice.</summary>
+    public static string[]? Order(string choice) =>
+        choice == Priority ? DefaultOrder
+        : choice.StartsWith(Priority + ":", StringComparison.Ordinal) ? choice[(Priority.Length + 1)..].Split(',')
+        : null;
 }
 
 /// <summary>Asks lrcmux (one request per source it searches) and lrclib, and checks each answer is this song.</summary>
@@ -248,7 +270,10 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
     /// </summary>
     public async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> FetchFromSourcesAsync(Track track, string choice, CancellationToken token)
     {
-        string[] wanted = choice == LyricsChoices.Auto
+        var order = LyricsChoices.Order(choice);
+        var every = choice == LyricsChoices.Auto || order is not null;
+        string[] wanted = order is not null ? order
+            : every
             ? [.. LyricsChoices.Lrcmux, LyricsChoices.Lrclib, LyricsChoices.Unison, LyricsChoices.LrcRed, LyricsChoices.Netease]
             : [choice];
         var reference = choice == LyricsChoices.Auto ? FetchOriginalAsync(track, token) : Task.FromResult<IReadOnlyList<LyricLine>>([]);
@@ -286,7 +311,7 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
             throw new HttpRequestException("No lyrics source could be reached.");
         }
 
-        var picked = Lyrics.Pick(candidates, await reference);
+        var picked = order is null ? Lyrics.Pick(candidates, await reference) : Lyrics.First(candidates, order);
         if (picked is not null)
         {
             Picked?.Invoke(picked.Source);
@@ -298,7 +323,7 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
         }
 
         // Word-timed lyrics with no ad-lib at all may have them as lines of their own: other sources mark them.
-        var helpers = choice == LyricsChoices.Auto
+        var helpers = every
             ? candidates
             : [.. (await Task.WhenAll(new[] { "ytmusic", "deezer", LyricsChoices.Lrclib }.Where(s => s != choice).Select(s => TryFetchAsync(s, track, token)))).OfType<LyricsCandidate>()];
         var lines = Lyrics.BorrowAdLibs(picked.Lines, helpers

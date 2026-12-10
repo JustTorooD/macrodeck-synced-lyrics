@@ -20,8 +20,9 @@ SpotifyLyrics/
   LyricsVariables.cs      the synced_lyrics_* variables
   Playback.cs, Spotify.cs the song sources: Windows media controls (Windows build only), Spotify Web API
   Mpris.cs                the "this PC" source on Linux: MPRIS through gdbus, no D-Bus package
-  Spicetify.cs            the Spicetify source: a WebSocket on 127.0.0.1:43220 for spicetify/synced-lyrics.js
-spicetify/synced-lyrics.js the Spicetify extension users install; it talks only to that port
+  Spicetify.cs            the Spicetify source: a WebSocket on 127.0.0.1:43220 for spicetify/synced-lyrics.js;
+                          SpicetifyExtension installs or removes it through the user's spicetify CLI
+spicetify/synced-lyrics.js the Spicetify extension users install; it talks only to that port; the plugin embeds it
 SpotifyLyrics.Tests/
   Checks.cs               one NUnit test that runs every check, including the update size limit; it also compiles
                           LyricsServer/LyricsStore.cs to check what the server saves
@@ -79,8 +80,11 @@ README says.
   plugin: change both together.
 
 - A widget update must stay under Macro Deck's 64 KB limit, and all five layouts travel in each update.
-  Raising `Lyrics.MaxWordsByWord` or `Lyrics.MaxAdLibWordsByWord` means rerunning the size check in
-  `Checks.cs` with the new worst case.
+  Raising `Lyrics.MaxWordsByWord` or `Lyrics.MaxAdLibWordsByWord`, the most lines shown, or the layouts of the lines
+  around the current one means rerunning the size check in `Checks.cs` with the new worst case.
+- A custom priority order travels inside the lyrics choice (`priority:` and its sources), so the saved lyrics, the
+  server's answer and a report all follow it. It is saved as the `providerOrder` list; until that is saved,
+  `providerPriority1` to `7` from the contributor's build are read, so their users keep their order.
 - The sources are third-party services. Every fetch forwards the cancellation token and fails soft; a
   failure shows "Lyrics unavailable" and retries later rather than looping.
 - Saved lyrics and the Spotify refresh token live only in the plugin's data directory. Never log a token.
