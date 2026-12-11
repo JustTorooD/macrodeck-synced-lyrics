@@ -15,6 +15,8 @@
     const resendMs = 5000;
     let socket = null;
     let retryMs = 1000;
+    // The song last sent, so a change the songchange event missed is still sent on the next progress tick.
+    let sentUri;
 
     function track(metadata) {
         if (!metadata?.title) {
@@ -29,8 +31,8 @@
         };
     }
 
-    function report() {
-        const item = Spicetify.Player.data?.item;
+    function report(data) {
+        const item = data?.item;
         // Ads and podcast episodes have no lyrics: sent as nothing playing.
         const song = item?.uri?.startsWith("spotify:track:") || item?.uri?.startsWith("spotify:local:")
             ? track(item.metadata)
@@ -46,9 +48,11 @@
         });
     }
 
-    function send() {
+    // The event's own data when there is one: Spicetify.Player.data can still hold the old song as it fires.
+    function send(data = Spicetify.Player.data) {
         if (socket?.readyState === WebSocket.OPEN) {
-            socket.send(report());
+            sentUri = data?.item?.uri;
+            socket.send(report(data));
         }
     }
 
@@ -67,8 +71,12 @@
         };
     }
 
-    Spicetify.Player.addEventListener("songchange", () => setTimeout(send, 100));
-    Spicetify.Player.addEventListener("onplaypause", send);
+    // Again a second later, when the queue has moved on too and the song queued next is the new one.
+    Spicetify.Player.addEventListener("songchange", event => {
+        send(event?.data ?? Spicetify.Player.data);
+        setTimeout(send, 1000);
+    });
+    Spicetify.Player.addEventListener("onplaypause", () => send());
     // A seek jumps the position; the progress event fires often, so only jumps are sent.
     let last = { at: Date.now(), position: 0 };
     Spicetify.Player.addEventListener("onprogress", () => {
@@ -76,10 +84,10 @@
         const position = Spicetify.Player.getProgress();
         const expected = last.position + (Spicetify.Player.isPlaying() ? now - last.at : 0);
         last = { at: now, position };
-        if (Math.abs(position - expected) > 1500) {
+        if (Math.abs(position - expected) > 1500 || Spicetify.Player.data?.item?.uri !== sentUri) {
             send();
         }
     });
-    setInterval(send, resendMs);
+    setInterval(() => send(), resendMs);
     connect();
 })();
