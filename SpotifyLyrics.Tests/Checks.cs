@@ -613,6 +613,41 @@ public sealed class Checks
                 await server.GetAsync(played with { Duration = TimeSpan.FromSeconds(200) }, LyricsChoices.Auto, CancellationToken.None);
                 Eq((await server.GetAsync(played with { Duration = TimeSpan.FromSeconds(200) }, LyricsChoices.Auto, CancellationToken.None)).Complete, false);
                 Eq(fetches, 5);
+                // Only the song saved is in the admin page's search, once however often it is saved, and gone when forgotten.
+                Eq(server.Search("").Count, 1);
+                Eq(server.Search("artist")[0].Title, "Song");
+                Eq(server.Search("nothing").Count, 0);
+                // A song saved before the index existed is named the next time it is served.
+                File.Delete(Path.Combine(data, "saved.jsonl"));
+                var older = new LyricsServer.LyricsStore(data, (_, _, _) => throw new InvalidOperationException("served from the file"), Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+                Eq(older.Search("").Count, 0);
+                await older.GetAsync(played, LyricsChoices.Auto, CancellationToken.None);
+                await older.GetAsync(played, LyricsChoices.Auto, CancellationToken.None);
+                Eq(older.Search("").Count, 1);
+                Eq(File.ReadAllLines(Path.Combine(data, "saved.jsonl")).Length, 1);
+                server.Forget(played, LyricsChoices.Auto);
+                Eq(server.Search("").Count, 0);
+
+                // Admin sign-ins outlive a restart, end after 30 days or on sign-out, and the file holds no session.
+                var signedAt = DateTimeOffset.UtcNow;
+                var signIns = Path.Combine(data, "sessions.json");
+                var session = new LyricsServer.Sessions(signIns).Create(signedAt);
+                Eq(new LyricsServer.Sessions(signIns).Valid(session, signedAt.AddDays(29)), true);
+                Eq(new LyricsServer.Sessions(signIns).Valid(session, signedAt.AddDays(31)), false);
+                Eq(new LyricsServer.Sessions(signIns).Valid(session[..63] + (session[63] == 'A' ? 'B' : 'A'), signedAt), false);
+                Eq(File.ReadAllText(signIns).Contains(session, StringComparison.Ordinal), false);
+                // The admin API's door: the token or a live session, nothing else; only the token makes a session.
+                const string adminToken = "0123456789abcdef0123456789abcdef";
+                var door = new LyricsServer.Sessions(signIns);
+                Eq(door.Allowed("", null, adminToken, signedAt), false);
+                Eq(door.Allowed("Bearer wrong", null, adminToken, signedAt), false);
+                Eq(door.Allowed("", new string('A', 64), adminToken, signedAt), false);
+                Eq(door.Allowed("Bearer " + adminToken, null, adminToken, signedAt), true);
+                Eq(door.Allowed("", session, adminToken, signedAt), true);
+                Eq(LyricsServer.Sessions.HasToken("", adminToken), false);
+                var leaving = new LyricsServer.Sessions(signIns);
+                leaving.Remove(session);
+                Eq(new LyricsServer.Sessions(signIns).Valid(session, signedAt), false);
                 File.WriteAllText(Path.Combine(data, "overrides.json"), """[{"title":"Song","artist":"Artist","duration":100,"lyrics":"[00:01.00]fixed"}]""");
                 Eq((await server.GetAsync(played with { Duration = TimeSpan.FromSeconds(102) }, LyricsChoices.Auto, CancellationToken.None)).Lines[0].Text.Main, "fixed");
                 Eq((await server.GetAsync(played with { Duration = TimeSpan.FromSeconds(105) }, LyricsChoices.Auto, CancellationToken.None)).Lines[0].Text.Main, "fetched");

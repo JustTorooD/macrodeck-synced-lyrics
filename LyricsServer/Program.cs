@@ -11,6 +11,9 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy("perUser", http => RateLimitPartition.GetFixedWindowLimiter(
         User(http), _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
     // A report is a button press about a song heard: a few an hour is plenty, and keeps the file readable.
+    // The owner's page: a bulk action sends one request per song, so it gets more; the token is too long to guess anyway.
+    options.AddPolicy("admin", http => RateLimitPartition.GetFixedWindowLimiter(
+        User(http), _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1) }));
     options.AddPolicy("reports", http => RateLimitPartition.GetFixedWindowLimiter(
         User(http), _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromHours(1) }));
 
@@ -25,10 +28,26 @@ var data = Environment.GetEnvironmentVariable("LYRICS_DATA") ?? "/data";
 var stats = new Stats(Path.Combine(data, "stats.json"));
 _ = stats.SaveForeverAsync(app.Logger, app.Lifetime.ApplicationStopping);
 app.Lifetime.ApplicationStopping.Register(stats.Save);
+// Set below when admin.env names a Discord bot; a source that stops answering is messaged to the owner then.
+DiscordBot? bot = null;
 var sources = new LyricsSources(app.Logger)
 {
     LookUpOriginalNames = true,
-    Answered = stats.Source,
+    Answered = (source, reached) =>
+    {
+        // Before and after in one step: two failures at the same moment must not both skip the third.
+        var (before, after) = stats.Source(source, reached);
+        var name = LyricsChoices.All.FirstOrDefault(c => c.Id == source).Label ?? source;
+        // Once when it reaches three failures in a row, and once when it answers again after that.
+        if (after == 3)
+        {
+            _ = bot?.TellAsync($"{name} has failed to answer 3 times in a row.");
+        }
+        else if (reached && before >= 3)
+        {
+            _ = bot?.TellAsync($"{name} answers again, after {before} failures in a row.");
+        }
+    },
     Picked = source => stats.Count(day => Stats.Add(day.Wins, source)),
 };
 var store = new LyricsStore(data, sources.FetchFromSourcesAsync, app.Logger, from => stats.Count(day => Stats.Add(day.Served, from)));
@@ -41,7 +60,6 @@ var romaji = romajiAddress is null ? new Romaji(null) : Romaji.At(romajiAddress,
 var reports = new Reports(Path.Combine(data, "reports.jsonl"));
 
 // Reports in the owner's Discord messages, set in admin.env like the admin token; never logged.
-DiscordBot? bot = null;
 if (Environment.GetEnvironmentVariable("DISCORD_BOT_TOKEN") is { Length: > 0 } botToken
     && Environment.GetEnvironmentVariable("DISCORD_OWNER_ID") is { } owner && DiscordBot.UserId().IsMatch(owner))
 {

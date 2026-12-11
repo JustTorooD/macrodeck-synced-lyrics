@@ -25,6 +25,7 @@
     <!-- The lyrics server's saved songs, checked without the web server around them. -->
     <ItemGroup>
         <Compile Include="..\LyricsServer\LyricsStore.cs" Link="Server\LyricsStore.cs" />
+        <Compile Include="..\LyricsServer\Sessions.cs" Link="Server\Sessions.cs" />
         <Compile Include="..\LyricsServer\Pinyin.cs" Link="Server\Pinyin.cs" />
         <Compile Include="..\LyricsServer\Romaji.cs" Link="Server\Romaji.cs" />
         <Compile Include="..\LyricsServer\Indic.cs" Link="Server\Indic.cs" />    </ItemGroup>
