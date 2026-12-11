@@ -6,112 +6,395 @@
 <meta name="robots" content="noindex">
 <title>Synced Lyrics server</title>
 <style>
-  :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 18%, transparent); --soft: color-mix(in srgb, currentColor 65%, transparent); }
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f5f6f8, #0e1013);
+    --panel: light-dark(#ffffff, #16191e);
+    --raised: light-dark(#f0f2f5, #1d2128);
+    --line: light-dark(#e3e6eb, #272c34);
+    --text: light-dark(#14171c, #e8eaee);
+    --soft: light-dark(#5e6673, #9aa3b0);
+    --accent: #1db954;
+    --accent-ink: light-dark(#13803b, #3fd472);
+    --accent-bg: light-dark(#e6f7ec, #12301f);
+    --danger: light-dark(#c0392b, #ff6b5e);
+    --danger-bg: light-dark(#fdecea, #3a1715);
+    --warn: light-dark(#b7791f, #f0b44c);
+    --radius: 12px;
+    --shadow: light-dark(0 1px 2px rgb(16 24 40 / .06), 0 1px 2px rgb(0 0 0 / .4));
+  }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1100px; padding: 24px 20px 64px; }
-  h1 { font-size: 22px; margin: 0 0 4px; }
-  h2 { font-size: 17px; margin: 32px 0 8px; }
+  html { scroll-padding-top: 76px; }
+  body { font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: var(--bg); color: var(--text); }
+  .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+  h1, h2, h3 { letter-spacing: -0.01em; }
+  h2 { font-size: 16px; margin: 0; }
   p { margin: 0 0 12px; }
   .soft { color: var(--soft); }
+  .error { color: var(--danger); }
+
+  /* Top bar */
+  .top { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  .top .wrap { display: flex; align-items: center; gap: 20px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 15px; white-space: nowrap; }
+  .logo { width: 28px; height: 28px; border-radius: 8px; background: var(--accent); display: grid; place-items: center; color: #06140b; font-size: 15px; }
+  .brand small { font-weight: 500; color: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; font-size: 12px; }
+  .top-actions { display: flex; gap: 6px; margin-left: auto; }
+
+  /* Sign-in */
+  .signin { max-width: 400px; margin: 12vh auto 0; background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 28px; box-shadow: var(--shadow); }
+  .signin h1 { font-size: 20px; margin: 14px 0 4px; }
+  .signin .logo { width: 40px; height: 40px; font-size: 20px; border-radius: 11px; }
+  .signin .stack { display: grid; gap: 10px; margin-top: 18px; }
+  .signin .divider { display: flex; align-items: center; gap: 10px; color: var(--soft); font-size: 12px; }
+  .signin .divider::before, .signin .divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+  .signin button, .signin a.button { width: 100%; justify-content: center; }
+  .signin .divider:has(+ a[hidden]) { display: none; }
+
+  /* Tiles */
+  .tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin: 24px 0; }
+  #acttiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  @media (max-width: 1100px) { .tiles, #acttiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 520px) { .tiles, #acttiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); }
+  .tile .label { font-size: 12px; color: var(--soft); font-weight: 500; }
+  .tile .value { font-size: 24px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .tile .value.good { color: var(--accent-ink); }
+  .tile .value.bad { color: var(--danger); }
+  .tile .value.warn { color: var(--warn); }
+  .tile .hint { font-size: 12px; color: var(--soft); }
+
+  /* Panels */
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; margin-bottom: 20px; box-shadow: var(--shadow); }
+  .panel-head { display: flex; align-items: start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+  .panel-head p { margin: 4px 0 0; color: var(--soft); max-width: 720px; }
+  .count { font-size: 12px; font-weight: 600; background: var(--raised); color: var(--soft); border-radius: 999px; padding: 1px 8px; margin-left: 6px; vertical-align: 1px; }
+  .count.hot { background: var(--danger-bg); color: var(--danger); }
+
+  /* Tables */
+  .table { border: 1px solid var(--line); border-radius: 10px; overflow-x: auto; }
   table { border-collapse: collapse; width: 100%; }
-  th, td { border-bottom: 1px solid var(--line); padding: 8px 10px 8px 0; text-align: left; vertical-align: top; }
-  th { font-size: 13px; font-weight: 600; color: var(--soft); }
+  th, td { padding: 10px 12px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
+  tbody tr:last-child td { border-bottom: 0; }
+  th { font-size: 12px; font-weight: 600; color: var(--soft); background: var(--raised); white-space: nowrap; }
+  tbody tr:hover td { background: color-mix(in srgb, var(--raised) 55%, transparent); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   td.actions { white-space: nowrap; text-align: right; }
-  a.button { display: inline-flex; align-items: center; text-decoration: none; }
-  button, a.button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; min-height: 32px; }
-  button.primary { background: #1f7a52; border-color: #1f7a52; color: #fff; }
-  button:focus-visible, a.button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #2d9d6b; outline-offset: 2px; }
-  input, textarea, select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; width: 100%; }
+  td.actions button { margin-left: 4px; }
+  td.title { font-weight: 600; }
+  td.when { white-space: nowrap; color: var(--soft); }
+  td.title .meta { font-weight: 400; color: var(--soft); font-size: 13px; }
+  td.choice { font-size: 13px; max-width: 220px; }
+  .empty { color: var(--soft); padding: 28px 12px; text-align: center; }
+  tbody tr:hover td.empty { background: none; }
+
+  /* Controls */
+  a.button { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
+  button, a.button { font: inherit; font-weight: 500; padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: inherit; cursor: pointer; min-height: 32px; transition: background .12s, border-color .12s; }
+  button:hover, a.button:hover { background: var(--raised); }
+  button:disabled { opacity: .55; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #06140b; font-weight: 600; }
+  button.primary:hover { background: color-mix(in srgb, var(--accent) 88%, white); }
+  button.danger { color: var(--danger); }
+  button.danger:hover { background: var(--danger-bg); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
+  button.small { padding: 3px 10px; min-height: 28px; font-size: 13px; }
+  a.discord { background: #5865f2; border-color: #5865f2; color: #fff; }
+  a.discord:hover { background: #4752c4; }
+  button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input, textarea, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; width: 100%; }
+  input:hover, textarea:hover, select:hover { border-color: color-mix(in srgb, var(--soft) 45%, var(--line)); }
+  input[type=range] { padding: 0; border: 0; accent-color: var(--accent); background: none; }
+  input[type=file] { padding: 5px; }
   select option { background: Canvas; }
-  textarea { font-family: ui-monospace, monospace; font-size: 13px; min-height: 280px; }
-  label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+  textarea { font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 13px; min-height: 260px; resize: vertical; }
+  label { display: block; font-size: 12px; font-weight: 600; color: var(--soft); margin: 14px 0 4px; }
   .row { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
   .row > div { flex: 1 1 200px; }
-  .status { min-height: 1.5em; margin: 12px 0; }
-  .status.error, .error { color: #c0392b; }
-  .warning { border: 1px solid #c0392b; border-radius: 6px; padding: 8px 12px; }
-  dialog { border: 1px solid var(--line); border-radius: 10px; width: min(720px, 94vw); padding: 20px; color: inherit; background: Canvas; }
-  dialog::backdrop { background: rgb(0 0 0 / 0.45); }
-  .empty { color: var(--soft); padding: 12px 0; }
-  #pline { font-size: 24px; font-weight: 600; min-height: 1.5em; margin: 16px 0 4px; }
-  #pline .sung { color: #2d9d6b; }
+  .row > div > label:first-child { margin-top: 0; }
+  details summary { cursor: pointer; color: var(--soft); margin-top: 14px; }
+
+  /* Messages: a toast on the page, a line inside a window */
+  .status:empty { display: none; }
+  .status { margin: 12px 0; }
+  .status.error { color: var(--danger); }
+  #status { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 10; margin: 0; max-width: min(640px, 92vw);
+    background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / .25); font-weight: 500; }
+  #status.error { background: var(--danger); color: #fff; }
+  .warning { border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent); background: var(--danger-bg); color: var(--danger); border-radius: 10px; padding: 10px 14px; margin-bottom: 20px; font-weight: 500; }
+
+  /* Health and activity */
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: var(--soft); vertical-align: 1px; }
+  .dot.good { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-bg); }
+  .dot.warn { background: var(--warn); }
+  .dot.bad { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-bg); }
+  .bar { display: inline-block; height: 6px; border-radius: 3px; background: var(--accent); opacity: .7; vertical-align: middle; margin-right: 8px; min-width: 2px; }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; }
+  .chip { font-size: 12px; background: var(--raised); border-radius: 6px; padding: 1px 7px; white-space: nowrap; }
+
+  /* Look up result */
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 16px; background: var(--bg); }
+  .card[aria-busy="true"] { color: var(--soft); }
+  .card[aria-busy="true"]::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 10px; vertical-align: -1px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .card[aria-busy="true"]::before { animation: none; } }
+  .card-head { display: flex; gap: 12px; align-items: start; justify-content: space-between; flex-wrap: wrap; margin-bottom: 12px; }
+  .card-head h3 { font-size: 16px; margin: 0; }
+  .card .table { background: var(--panel); }
+  .badges { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 0; }
+  .badge { font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; color: var(--soft); white-space: nowrap; background: var(--panel); }
+  .badge.good { border-color: transparent; background: var(--accent-bg); color: var(--accent-ink); }
+  .badge.bad { border-color: transparent; background: var(--danger-bg); color: var(--danger); }
+  tr.picked td { background: var(--accent-bg); }
+  tr.picked td:first-child { box-shadow: inset 3px 0 var(--accent); font-weight: 600; }
+  tr.none td { color: var(--soft); }
+
+  /* Windows */
+  dialog { border: 1px solid var(--line); border-radius: 16px; width: min(760px, 94vw); padding: 24px; color: var(--text); background: var(--panel); box-shadow: 0 24px 64px rgb(0 0 0 / .35); }
+  dialog::backdrop { background: rgb(0 0 0 / 0.5); backdrop-filter: blur(2px); }
+  dialog h2 { font-size: 18px; }
+  .dialog-foot { display: flex; gap: 8px; justify-content: end; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+  #pline { font-size: 26px; font-weight: 650; min-height: 1.5em; margin: 20px 0 4px; }
+  #pline .sung { color: var(--accent-ink); }
   #preading, #pnext { color: var(--soft); min-height: 1.5em; }
   #pnext { font-size: 18px; margin-bottom: 16px; }
+  .stage { background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: 4px 20px 12px; margin-top: 12px; }
+
+  /* Sidebar and views */
+  .shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 28px; align-items: start; padding-top: 24px; }
+  .side { position: sticky; top: 84px; display: grid; gap: 2px; }
+  .side a { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-radius: 8px; color: var(--soft); text-decoration: none; font-weight: 500; }
+  .side a:hover { background: var(--raised); color: var(--text); }
+  .side a[aria-current="page"] { background: var(--panel); color: var(--text); box-shadow: var(--shadow); border: 1px solid var(--line); padding: 7px 11px; }
+  .side .count { margin: 0; }
+  .side hr { border: 0; border-top: 1px solid var(--line); margin: 8px 4px; }
+  .view-title { font-size: 22px; margin: 0 0 4px; }
+  .view-sub { color: var(--soft); margin: 0 0 20px; max-width: 760px; }
+  .tiles { margin-top: 0; }
+  .split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; }
+  .split .panel { margin-bottom: 0; }
+  .list { display: grid; }
+  .list .item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .list .item:last-child { border-bottom: 0; }
+  .list .item .meta { color: var(--soft); font-size: 12px; }
+  .link { color: var(--accent-ink); text-decoration: none; font-weight: 500; }
+  .link:hover { text-decoration: underline; }
+  .pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+  .pager .pages { display: flex; gap: 4px; flex-wrap: wrap; }
+  .pager button[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #06140b; font-weight: 600; }
+  .pager .gap { color: var(--soft); padding: 0 4px; align-self: center; }
+
+  .bulk { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; margin-bottom: 10px; border-radius: 10px; background: var(--accent-bg); color: var(--accent-ink); font-weight: 500; }
+  td.pick, th.pick { width: 36px; padding-right: 0; }
+  input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); vertical-align: middle; padding: 0; }
+  .recent { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+  .recent button { border-radius: 999px; }
+  .chart { width: 100%; height: auto; display: block; }
+  .chart .axis { fill: var(--soft); font-size: 11px; }
+  .chart .grid { stroke: var(--line); }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--soft); margin: 4px 0 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .share { display: grid; gap: 8px; }
+  .share .line { display: grid; grid-template-columns: 150px 1fr 56px; gap: 10px; align-items: center; }
+  .share .track { height: 8px; border-radius: 4px; background: var(--raised); overflow: hidden; }
+  .share .fill { height: 100%; border-radius: 4px; background: var(--accent); }
+  .compare td { vertical-align: top; }
+  .compare td.t { color: var(--soft); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .compare td.off { color: var(--warn); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .compare .missing { color: var(--soft); font-style: italic; }
+  #comparer { width: min(1000px, 96vw); }
+  #comparer .table { max-height: 60vh; overflow: auto; }
+  #comparer thead th { position: sticky; top: 0; }
+
+  @media (max-width: 900px) {
+    .split { grid-template-columns: 1fr; }
+    .share .line { grid-template-columns: 110px 1fr 48px; }
+  }
+  @media (max-width: 760px) {
+    .wrap { padding: 0 14px; }
+    .shell { grid-template-columns: 1fr; gap: 12px; padding-top: 12px; }
+    .side { position: static; display: flex; overflow-x: auto; }
+    .side hr { display: none; }
+    .side a { white-space: nowrap; }
+  }
 </style>
 </head>
 <body>
-<h1>Synced Lyrics server</h1>
-<p class="soft" id="stats">Sign in to see reports and fixes.</p>
-
-<form id="signin" class="row" autocomplete="off">
-  <div>
-    <label for="token">Admin token</label>
-    <input id="token" type="password" required>
+<header class="top">
+  <div class="wrap">
+    <div class="brand"><span class="logo" aria-hidden="true">&#9835;</span>Synced Lyrics <small>server</small></div>
+    <div class="top-actions" id="topactions" hidden>
+      <button type="button" id="refresh" class="small">Refresh</button>
+      <button type="button" id="signout" class="small">Sign out</button>
+    </div>
   </div>
-  <button class="primary" type="submit">Sign in</button>
-  <a id="discord" hidden class="button" href="/admin/discord/start">Sign in with Discord</a>
+</header>
+
+<div class="wrap">
+<form id="signin" class="signin" autocomplete="off">
+  <span class="logo" aria-hidden="true">&#9835;</span>
+  <h1>Synced Lyrics server</h1>
+  <p class="soft" id="stats">Sign in to see reports and fixes.</p>
+  <div class="stack">
+    <div>
+      <label for="token">Admin token</label>
+      <input id="token" type="password" required>
+    </div>
+    <button class="primary" type="submit">Sign in</button>
+    <div class="divider">or</div>
+    <a id="discord" hidden class="button discord" href="/admin/discord/start">Sign in with Discord</a>
+  </div>
 </form>
 
 <div id="status" class="status" role="status" aria-live="polite"></div>
 
 <main id="main" hidden>
-  <div class="row"><button type="button" id="refresh">Refresh</button><button type="button" id="signout">Sign out</button></div>
-  <p id="full" class="warning" hidden>The reports file is full: new reports are turned away until you dismiss some.</p>
-
-  <h2>Reported songs</h2>
-  <p class="soft">Fix replaces the song's lyrics for everyone. Look up shows what each source answers. Forget saved drops the server's copy, so the next play asks the sources again. Dismiss removes the reports.</p>
-  <table>
-    <thead><tr><th>Song</th><th>Artist</th><th class="num">Length</th><th>Source</th><th class="num">Reports</th><th>Last report</th><th></th></tr></thead>
-    <tbody id="reports"></tbody>
-  </table>
-
-  <h2>Look up a song</h2>
-  <form id="lookform" class="row" autocomplete="off">
-    <div style="flex-basis:100%"><label for="llink">Spotify link</label><input id="llink" placeholder="https://open.spotify.com/track/..."></div>
-    <div><label for="ltitle">Or title</label><input id="ltitle" maxlength="300"></div>
-    <div><label for="lartist">Artist</label><input id="lartist" maxlength="300"></div>
-    <div style="flex:0 1 140px"><label for="lduration">Length (seconds)</label><input id="lduration" type="number" min="0" max="7200" step="0.001"></div>
-    <button class="primary" type="submit">Look up</button>
-  </form>
-  <div id="lookres"></div>
-
-  <h2>Fixes</h2>
-  <p class="soft">Songs whose lyrics come from overrides.json instead of the sources' pick. Users who saved the old lyrics keep them for up to 30 days, unless they reported the song.</p>
-  <div class="row">
-    <div><label for="fsearch">Search</label><input id="fsearch" type="search" placeholder="Title or artist"></div>
-    <button type="button" id="newfix">Add a fix</button>
-    <button type="button" id="undo">Undo last change</button>
+  <div class="shell">
+    <nav class="side" aria-label="Pages">
+      <a href="#overview" data-go="overview">Overview</a>
+      <hr>
+      <a href="#reports" data-go="reports">Reports <span class="count" id="reportcount">0</span></a>
+      <a href="#lookup" data-go="lookup">Look up</a>
+      <a href="#fixes" data-go="fixes">Fixes <span class="count" id="fixcount">0</span></a>
+      <a href="#history" data-go="history">History</a>
+      <a href="#saved" data-go="saved">Saved songs</a>
+      <hr>
+      <a href="#health" data-go="health">Health</a>
+      <a href="#activity" data-go="activity">Activity</a>
+    </nav>
+    <div>
+    <p id="full" class="warning" hidden>The reports file is full: new reports are turned away until you dismiss some.</p>
+    <div class="view" data-view="overview" hidden>
+      <h1 class="view-title">Overview</h1>
+      <p class="view-sub">How the server is doing, and what is waiting for you.</p>
+      <div class="tiles" id="tiles"></div>
+      <div class="split">
+        <section class="panel">
+          <div class="panel-head"><h2>Newest reports</h2><a class="link" href="#reports">All reports</a></div>
+          <div class="list" id="ovreports"></div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>Sources</h2><a class="link" href="#health">Details</a></div>
+          <div class="list" id="ovsources"></div>
+        </section>
+      </div>
+    </div>
+    <div class="view" data-view="reports" hidden>
+      <h1 class="view-title">Reported songs</h1>
+      <p class="view-sub">Fix replaces the song's lyrics for everyone. Look up shows what each source answers. Forget saved drops the server's copy, so the next play asks the sources again. Dismiss removes the reports.</p>
+<section class="panel" id="s-reports">
+    <div class="bulk" id="bulk" hidden>
+      <span id="bulkcount"></span>
+      <button type="button" class="small" id="bulkforget">Forget saved</button>
+      <button type="button" class="small danger" id="bulkdismiss">Dismiss</button>
+      <button type="button" class="small" id="bulkclear">Clear selection</button>
+    </div>
+    <div class="table"><table>
+      <thead><tr><th class="pick"><input type="checkbox" id="pickall" aria-label="Select every report"></th><th>Song</th><th class="num">Length</th><th>Lyrics choice</th><th class="num">Reports</th><th>Last report</th><th></th></tr></thead>
+      <tbody id="reports"></tbody>
+    </table></div>
+  </section>
+    </div>
+    <div class="view" data-view="lookup" hidden>
+      <h1 class="view-title">Look up a song</h1>
+      <p class="view-sub">What the server holds for a song and what every source answers right now.</p>
+<section class="panel" id="s-lookup">
+    <form id="lookform" class="row" autocomplete="off">
+      <div style="flex-basis:100%"><label for="llink">Spotify link</label><input id="llink" placeholder="https://open.spotify.com/track/..."></div>
+      <div><label for="ltitle">Or title</label><input id="ltitle" maxlength="300"></div>
+      <div><label for="lartist">Artist</label><input id="lartist" maxlength="300"></div>
+      <div style="flex:0 1 150px"><label for="lduration">Length (seconds)</label><input id="lduration" type="number" min="0" max="7200" step="0.001"></div>
+      <button class="primary" type="submit">Look up</button>
+    </form>
+    <div class="recent" id="recent"></div>
+    <div id="lookres" aria-live="polite"></div>
+  </section>
+    </div>
+    <div class="view" data-view="fixes" hidden>
+      <h1 class="view-title">Fixes</h1>
+      <p class="view-sub">Songs whose lyrics come from overrides.json instead of the sources' pick. Users who saved the old lyrics keep them for up to 30 days, unless they reported the song.</p>
+<section class="panel" id="s-fixes">
+    <div class="row" style="margin-bottom:12px">
+      <div><input id="fsearch" type="search" placeholder="Search fixes by title or artist" aria-label="Search fixes"></div>
+      <button type="button" id="undo">Undo last change</button>
+      <button type="button" class="primary" id="newfix">Add a fix</button>
+    </div>
+    <div class="table"><table>
+      <thead><tr><th>Songs</th><th>Lyrics</th><th>Timing</th><th></th></tr></thead>
+      <tbody id="fixes"></tbody>
+    </table></div>
+    <div class="pager" id="fixpager"></div>
+  </section>
+    </div>
+    <div class="view" data-view="history" hidden>
+      <h1 class="view-title">History</h1>
+      <p class="view-sub">The fixes before each of the last 30 changes. Going back puts them as they were; the fixes now are kept here too, so it can be undone.</p>
+      <section class="panel">
+        <div class="table"><table>
+          <thead><tr><th>When</th><th>Change made</th><th class="num">Fixes before it</th><th></th></tr></thead>
+          <tbody id="history"></tbody>
+        </table></div>
+      </section>
+    </div>
+    <div class="view" data-view="saved" hidden>
+      <h1 class="view-title">Saved songs</h1>
+      <p class="view-sub">Every song the server answers without asking the sources: fixed songs first, then saved songs, newest first. Forget makes the next play ask the sources again. A song saved before this list existed shows up the next time someone plays it.</p>
+      <section class="panel">
+        <form id="savedform" class="row" style="margin-bottom:12px" autocomplete="off">
+          <div><input id="savedq" type="search" placeholder="Search by title or artist" aria-label="Search saved songs"></div>
+          <button type="submit">Search</button>
+        </form>
+        <div class="table"><table>
+          <thead><tr><th>Song</th><th class="num">Length</th><th>Lyrics</th><th>Saved</th><th></th></tr></thead>
+          <tbody id="saved"></tbody>
+        </table></div>
+        <div class="pager" id="savedpager"></div>
+      </section>
+    </div>
+    <div class="view" data-view="health" hidden>
+      <h1 class="view-title">Health</h1>
+      <p class="view-sub"><span id="health"></span> Counts since the server last started.</p>
+<section class="panel" id="s-health">
+      <div class="table"><table>
+        <thead><tr><th>Source</th><th>Last answer</th><th>Last failure</th><th class="num">Failures in a row</th></tr></thead>
+        <tbody id="sources"></tbody>
+      </table></div>
+    </section>
+    </div>
+    <div class="view" data-view="activity" hidden>
+      <h1 class="view-title">Activity</h1>
+      <p class="view-sub">Answers a day, in UTC. The chart covers the 30 days kept; the table the last 14.</p>
+      <div class="tiles" id="acttiles"></div>
+      <section class="panel">
+        <div class="panel-head"><h2>Answers a day</h2></div>
+        <div class="legend"><span><i style="background:#1db954"></i>From saved songs</span><span><i style="background:#3b82f6"></i>Fetched from the sources</span><span><i style="background:#a855f7"></i>From fixes</span><span><i style="background:#9aa3b0"></i>No lyrics</span></div>
+        <div id="chart"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><div><h2>Which source wins</h2><p>Picks from fetches over the 30 days.</p></div></div>
+        <div class="share" id="share"></div>
+      </section>
+<section class="panel" id="s-days">
+      <div class="table"><table>
+        <thead><tr><th>Day</th><th class="num">Asked</th><th class="num">Fixes</th><th class="num">Saved</th><th class="num">Fetched</th><th class="num">None</th><th class="num">Failed</th><th>Picked</th></tr></thead>
+        <tbody id="days"></tbody>
+      </table></div>
+    </section>
+    </div>
+    </div>
   </div>
-  <table>
-    <thead><tr><th>Songs</th><th>Lyrics</th><th>Timing</th><th></th></tr></thead>
-    <tbody id="fixes"></tbody>
-  </table>
-
-  <h2>Health</h2>
-  <p class="soft" id="health"></p>
-  <table>
-    <thead><tr><th>Source</th><th>Last answer</th><th>Last failure</th><th class="num">Failures in a row</th></tr></thead>
-    <tbody id="sources"></tbody>
-  </table>
-  <p class="soft">Since the server last started.</p>
-
-  <h2>Answers a day</h2>
-  <table>
-    <thead><tr><th>Day (UTC)</th><th class="num">Asked</th><th class="num">From fixes</th><th class="num">Saved</th><th class="num">Fetched</th><th class="num">No lyrics</th><th class="num">Failed</th><th>Picked sources</th></tr></thead>
-    <tbody id="days"></tbody>
-  </table>
+  <div style="height:40px"></div>
 </main>
+</div>
 
 <dialog id="fixer" aria-labelledby="fixtitle">
   <form id="fixform" method="dialog">
     <h2 id="fixtitle" style="margin-top:0">Fix lyrics</h2>
     <p class="soft">The same lyrics go to every song in the list: the album and single version of a track, its remaster, its clean version.</p>
-    <table>
+    <div class="table"><table>
       <thead><tr><th>Song</th><th>Artist</th><th class="num">Length</th><th></th></tr></thead>
       <tbody id="fsongs"></tbody>
-    </table>
+    </table></div>
 
     <label for="flinks">Add songs from Spotify links, one per line</label>
     <div class="row">
@@ -148,20 +431,32 @@
       <p class="soft">TTML, as Apple Music's lyrics, and LRC with &lt;mm:ss.xx&gt; before each word keep each word's timing, so the widget can draw them word by word.</p>
     </div>
     <div class="status" role="status" aria-live="polite"></div>
-    <div class="row" style="justify-content:end">
+    <div class="dialog-foot">
       <button type="button" id="fixcancel">Cancel</button>
       <button class="primary" type="submit">Save fix</button>
     </div>
   </form>
 </dialog>
 
+<dialog id="comparer" aria-labelledby="ctitle">
+  <h2 id="ctitle" style="margin-top:0">Compare</h2>
+  <p class="soft" id="csub"></p>
+  <div class="table"><table class="compare">
+    <thead><tr><th>Time</th><th id="ca"></th><th id="cb"></th><th class="num">Apart</th></tr></thead>
+    <tbody id="compared"></tbody>
+  </table></div>
+  <div class="dialog-foot"><button type="button" id="cclose">Close</button></div>
+</dialog>
+
 <dialog id="previewer" aria-labelledby="ptitle">
   <h2 id="ptitle" style="margin-top:0">Preview</h2>
-  <div id="pline"></div>
-  <div id="preading"></div>
-  <div id="pnext"></div>
+  <div class="stage">
+    <div id="pline"></div>
+    <div id="preading"></div>
+    <div id="pnext"></div>
+  </div>
   <div class="row">
-    <button type="button" class="primary" id="pplay">Play</button>
+    <button type="button" class="primary" id="pplay" style="margin-top:12px">Play</button>
     <div><label for="pseek">Time <span id="pclock">0:00.0</span></label><input id="pseek" type="range" min="0" step="0.1" value="0"></div>
     <button type="button" id="pclose">Close</button>
   </div>
@@ -169,7 +464,9 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let token = sessionStorage.getItem("adminToken") || "";
+// The token is sent once, to get the session cookie; the cookie then signs in every request, for 30 days.
+let token = "";
+sessionStorage.removeItem("adminToken");
 let sources = [];
 
 // Messages go where the owner is looking: inside an open window, else at the top of the page.
@@ -178,15 +475,20 @@ function say(text, error = false) {
   const where = open?.querySelector(".status") ?? $("status");
   where.textContent = text;
   where.className = "status" + (error ? " error" : "");
+  // The page's message is a toast: a confirmation leaves after a few seconds, an error stays until the next message.
+  if (where === $("status")) {
+    clearTimeout(say.timer);
+    if (text && !error) say.timer = setTimeout(() => { if (where.textContent === text) where.textContent = ""; }, 4000);
+  }
 }
 
 async function api(path, body) {
   const response = await fetch("/admin/api/" + path, {
     method: body ? "POST" : "GET",
-    headers: { "Authorization": "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
+    headers: { ...(token ? { "Authorization": "Bearer " + token } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (response.status === 401) { signOut(); throw new Error("Wrong token."); }
+  if (response.status === 401) { signedOut(); throw new Error(token ? "Wrong token." : "Signed out. Sign in again."); }
   // Only the server's own short messages are shown; an error page from Cloudflare in front of it is HTML.
   const text = response.ok ? "" : await response.text();
   if (!response.ok) { throw new Error(text && !text.trimStart().startsWith("<") ? text : "The server answered " + response.status + ". Try again in a minute."); }
@@ -195,7 +497,9 @@ async function api(path, body) {
 
 const length = s => s ? Math.floor(s / 60) + ":" + String(Math.round(s % 60)).padStart(2, "0") : "any";
 const when = iso => iso ? new Date(iso).toLocaleString() : "never";
-const sourceName = id => id === "auto" ? "Automatic" : sources.find(s => s.id === id)?.label ?? id;
+const sourceName = id => id === "auto" ? "Automatic" : id === "priority" ? "Priority order"
+  : id?.startsWith("priority:") ? "Priority: " + id.slice(9).split(",").map(sourceName).join(", ")
+  : sources.find(s => s.id === id)?.label ?? id;
 const gb = bytes => (bytes / 1073741824).toFixed(1) + " GB";
 
 function cell(row, text, className) {
@@ -205,10 +509,33 @@ function cell(row, text, className) {
   return td;
 }
 
-function button(td, text, action) {
+function tile(label, value, kind, hint) {
+  const t = document.createElement("div");
+  t.className = "tile";
+  const l = document.createElement("div"); l.className = "label"; l.textContent = label;
+  const v = document.createElement("div"); v.className = "value" + (kind ? " " + kind : ""); v.textContent = value;
+  t.append(l, v);
+  if (hint) { const h = document.createElement("div"); h.className = "hint"; h.textContent = hint; t.append(h); }
+  return t;
+}
+
+// The title in bold with its artist under it: one column instead of two, so the actions keep their room.
+function songCell(row, title, artist) {
+  const td = cell(row, "", "title");
+  const name = document.createElement("div");
+  name.textContent = title;
+  const by = document.createElement("div");
+  by.className = "meta";
+  by.textContent = artist;
+  td.append(name, by);
+  return td;
+}
+
+function button(td, text, action, className) {
   const b = document.createElement("button");
   b.type = "button";
   b.textContent = text;
+  if (className) b.className = className;
   b.addEventListener("click", action);
   td.append(b, " ");
 }
@@ -235,110 +562,505 @@ let fixes = [];
 async function load() {
   const state = await api("state");
   sources = state.sources;
-  $("stats").textContent = state.saved.songs + " songs saved on the server, " + (state.saved.bytes / 1048576).toFixed(1) + " MB.";
+  const today = state.days[0]?.day;
+  const failing = state.sources.filter(s => (s.state?.failuresInARow ?? 0) >= 3).length;
+  $("tiles").replaceChildren(
+    tile("Open reports", state.reports.length, state.reports.length ? "bad" : "good", state.reports.reduce((n, r) => n + r.count, 0) + " reports in all"),
+    tile("Fixes", state.fixes.reduce((n, f) => n + f.songs.length, 0), "", state.fixes.length + " lyrics files or sources"),
+    tile("Asked today", today?.asked ?? 0, "", today ? (today.served.saved ?? 0) + " from saved songs" : "UTC day"),
+    tile("Saved songs", state.saved.songs, "", (state.saved.bytes / 1048576).toFixed(1) + " MB"),
+    tile("Sources", failing ? failing + " failing" : "All up", failing ? "bad" : "good", state.sources.length + " sources"),
+    tile("Disk free", gb(state.disk.free), state.disk.free < state.disk.total * 0.1 ? "warn" : "", "of " + gb(state.disk.total)),
+  );
+  $("reportcount").textContent = state.reports.length;
+  $("reportcount").classList.toggle("hot", state.reports.length > 0);
+  $("fixcount").textContent = state.fixes.length;
   $("full").hidden = !state.reportsFull;
   $("undo").disabled = !state.canUndo;
 
   const reports = $("reports");
   reports.replaceChildren();
   if (state.reports.length === 0) empty(reports, 7, "No reports.");
+  const still = new Set(state.reports.map(reportKey));
+  for (const key of [...picked]) if (!still.has(key)) picked.delete(key);
+  shownReports = state.reports;
   for (const r of state.reports) {
     const row = reports.insertRow();
-    cell(row, r.title); cell(row, r.artist); cell(row, length(r.duration), "num"); cell(row, sourceName(r.choice));
-    cell(row, r.count, "num"); cell(row, when(r.last));
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = picked.has(reportKey(r));
+    box.setAttribute("aria-label", "Select " + r.title);
+    box.addEventListener("change", () => { if (box.checked) picked.add(reportKey(r)); else picked.delete(reportKey(r)); showBulk(); });
+    cell(row, "", "pick").append(box);
+    songCell(row, r.title, r.artist); cell(row, length(r.duration), "num"); cell(row, sourceName(r.choice), "choice");
+    cell(row, r.count, "num"); cell(row, when(r.last), "when");
     const td = cell(row, "", "actions");
-    button(td, "Fix…", () => openFixer([songOf(r)]));
-    button(td, "Look up", () => lookUp(songOf(r)));
-    button(td, "Forget saved", () => act("forget", { ...songOf(r), choice: r.choice }, "Forgot the saved lyrics of " + r.title + "."));
-    button(td, "Dismiss", () => act("dismiss", songOf(r), "Dismissed the reports of " + r.title + "."));
+    button(td, "Fix…", () => openFixer([songOf(r)]), "small primary");
+    button(td, "Look up", () => { go("lookup"); lookUp(songOf(r)); }, "small");
+    button(td, "Forget saved", () => act("forget", { ...songOf(r), choice: r.choice }, "Forgot the saved lyrics of " + r.title + "."), "small");
+    button(td, "Dismiss", () => act("dismiss", songOf(r), "Dismissed the reports of " + r.title + "."), "small danger");
   }
 
+  showBulk();
   fixes = state.fixes;
   showFixes();
+  showOverview(state);
+  showActivity(state);
 
-  $("health").textContent = "Romaji service: " + (state.romaji === null ? "none set up" : state.romaji ? "up" : "not answering")
-    + ". Disk: " + gb(state.disk.free) + " free of " + gb(state.disk.total) + ".";
+  $("health").textContent = "Romaji service: " + (state.romaji === null ? "none set up" : state.romaji ? "up" : "not answering") + ".";
   const health = $("sources");
   health.replaceChildren();
   for (const s of state.sources) {
     const row = health.insertRow();
-    cell(row, s.label); cell(row, when(s.state?.lastAnswer)); cell(row, when(s.state?.lastFailure));
-    const failing = cell(row, s.state?.failuresInARow ?? 0, "num");
-    if ((s.state?.failuresInARow ?? 0) >= 3) failing.classList.add("error");
+    const fails = s.state?.failuresInARow ?? 0;
+    const name = cell(row, "");
+    const dot = document.createElement("span");
+    // Grey until the source has been asked; amber after a failure, red after three in a row.
+    dot.className = "dot" + (!s.state ? "" : fails >= 3 ? " bad" : fails > 0 ? " warn" : " good");
+    name.append(dot, s.label);
+    cell(row, when(s.state?.lastAnswer), "when"); cell(row, when(s.state?.lastFailure), "when");
+    const failing = cell(row, fails, "num");
+    if (fails >= 3) failing.classList.add("error");
   }
 
   const days = $("days");
   days.replaceChildren();
   if (state.days.length === 0) empty(days, 8, "Nothing counted yet.");
-  for (const { date, day } of state.days.slice(0, 14)) {
+  const shownDays = state.days.slice(0, 14);
+  const most = Math.max(1, ...shownDays.map(d => d.day.asked));
+  for (const { date, day } of shownDays) {
     const row = days.insertRow();
-    cell(row, date);
-    for (const n of [day.asked, day.served.fix ?? 0, day.served.saved ?? 0, day.served.fetched ?? 0, day.missing, day.failed]) cell(row, n, "num");
-    cell(row, Object.entries(day.wins).sort((a, b) => b[1] - a[1]).map(([id, n]) => sourceName(id) + " " + n).join(", "));
+    cell(row, date, "when");
+    const asked = cell(row, "", "num");
+    const bar = document.createElement("span");
+    bar.className = "bar";
+    bar.style.width = Math.round(48 * day.asked / most) + "px";
+    asked.append(bar, day.asked);
+    for (const n of [day.served.fix ?? 0, day.served.saved ?? 0, day.served.fetched ?? 0, day.missing]) cell(row, n, "num");
+    const failed = cell(row, day.failed, "num");
+    if (day.failed > 0) failed.classList.add("error");
+    const picked = document.createElement("div");
+    picked.className = "chips";
+    cell(row, "").append(picked);
+    for (const [id, n] of Object.entries(day.wins).sort((a, b) => b[1] - a[1])) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = sourceName(id) + " " + n;
+      picked.append(chip);
+    }
   }
 }
+
+function item(parent, main, meta, side) {
+  const row = document.createElement("div");
+  row.className = "item";
+  const left = document.createElement("div");
+  left.append(main);
+  if (meta) { const m = document.createElement("div"); m.className = "meta"; m.textContent = meta; left.append(m); }
+  row.append(left);
+  if (side) row.append(side);
+  parent.append(row);
+  return row;
+}
+
+function showOverview(state) {
+  const list = $("ovreports");
+  list.replaceChildren();
+  if (state.reports.length === 0) item(list, "No reports. All quiet.", "");
+  for (const r of state.reports.slice(0, 5)) {
+    const name = document.createElement("strong");
+    name.textContent = r.title;
+    const side = document.createElement("div");
+    button(side, "Fix…", () => openFixer([songOf(r)]), "small primary");
+    button(side, "Look up", () => { go("lookup"); lookUp(songOf(r)); }, "small");
+    item(list, name, r.artist + " · " + r.count + " report" + (r.count === 1 ? "" : "s") + " · " + when(r.last), side);
+  }
+  const health = $("ovsources");
+  health.replaceChildren();
+  for (const s of state.sources) {
+    const fails = s.state?.failuresInARow ?? 0;
+    const name = document.createElement("span");
+    const dot = document.createElement("span");
+    dot.className = "dot" + (!s.state ? "" : fails >= 3 ? " bad" : fails > 0 ? " warn" : " good");
+    name.append(dot, s.label);
+    const note = document.createElement("span");
+    note.className = "meta" + (fails >= 3 ? " error" : "");
+    note.textContent = !s.state ? "not asked yet" : fails ? fails + " failed in a row" : "answering";
+    item(health, name, "", note);
+  }
+}
+
+// Reports picked for one action on all of them.
+const picked = new Set();
+let shownReports = [];
+const reportKey = r => r.title + "\u0000" + r.artist + "\u0000" + (r.duration ?? 0);
+
+function showBulk() {
+  const chosen = shownReports.filter(r => picked.has(reportKey(r)));
+  $("bulk").hidden = chosen.length === 0;
+  $("bulkcount").textContent = chosen.length + " selected";
+  $("pickall").checked = chosen.length > 0 && chosen.length === shownReports.length;
+  $("pickall").indeterminate = chosen.length > 0 && chosen.length < shownReports.length;
+}
+
+async function onPicked(path, body, done) {
+  const chosen = shownReports.filter(r => picked.has(reportKey(r)));
+  try {
+    for (const r of chosen) await api(path, body(r));
+    picked.clear();
+    say(done(chosen.length));
+    await load();
+  } catch (e) { say(e.message, true); await load(); }
+}
+
+$("pickall").addEventListener("change", () => {
+  for (const r of shownReports) if ($("pickall").checked) picked.add(reportKey(r)); else picked.delete(reportKey(r));
+  for (const box of document.querySelectorAll("#reports td.pick input")) box.checked = $("pickall").checked;
+  showBulk();
+});
+$("bulkclear").addEventListener("click", () => {
+  picked.clear();
+  for (const box of document.querySelectorAll("#reports td.pick input")) box.checked = false;
+  showBulk();
+});
+$("bulkdismiss").addEventListener("click", () => {
+  if (confirm("Dismiss the reports of " + picked.size + " songs?")) onPicked("dismiss", songOf, n => "Dismissed the reports of " + n + " songs.");
+});
+$("bulkforget").addEventListener("click", () =>
+  onPicked("forget", r => ({ ...songOf(r), choice: r.choice }), n => "Forgot the saved lyrics of " + n + " songs."));
+
+// Activity: a bar a day for 30 days, split by where each answer came from, and how often each source wins.
+function showActivity(state) {
+  const days = [...state.days].reverse();
+  const sum = (key) => state.days.reduce((n, d) => n + (key(d.day) ?? 0), 0);
+  const saved = sum(d => d.served.saved), fetched = sum(d => d.served.fetched), asked = sum(d => d.asked);
+  $("acttiles").replaceChildren(
+    tile("Asked, 30 days", asked.toLocaleString(), "", state.days.length + " days counted"),
+    tile("From saved songs", (saved + fetched ? Math.round(100 * saved / (saved + fetched)) : 0) + "%", "good", "of answers not from a fix"),
+    tile("No lyrics", (asked ? Math.round(100 * sum(d => d.missing) / asked) : 0) + "%", "", sum(d => d.missing).toLocaleString() + " songs"),
+    tile("Failed", sum(d => d.failed).toLocaleString(), sum(d => d.failed) ? "bad" : "good", "no source answered"),
+  );
+
+  const ns = "http://www.w3.org/2000/svg";
+  const el = (name, attrs, parent) => { const e = document.createElementNS(ns, name); for (const k in attrs) e.setAttribute(k, attrs[k]); parent?.append(e); return e; };
+  const width = 860, height = 220, left = 40, bottom = 24, top = 8;
+  const svg = el("svg", { viewBox: `0 0 ${width} ${height}`, class: "chart", role: "img", "aria-label": "Answers a day" });
+  const totals = days.map(d => (d.day.served.saved ?? 0) + (d.day.served.fetched ?? 0) + (d.day.served.fix ?? 0) + d.day.missing);
+  const most = Math.max(1, ...totals);
+  const step = Math.pow(10, Math.floor(Math.log10(most))) * (most / Math.pow(10, Math.floor(Math.log10(most))) > 5 ? 2 : 1);
+  for (let v = 0; v <= most; v += step) {
+    const y = height - bottom - (height - bottom - top) * v / most;
+    el("line", { x1: left, x2: width, y1: y, y2: y, class: "grid" }, svg);
+    el("text", { x: left - 6, y: y + 4, "text-anchor": "end", class: "axis" }, svg).textContent = v.toLocaleString();
+  }
+  const slot = (width - left) / Math.max(days.length, 1);
+  days.forEach((d, i) => {
+    let y = height - bottom;
+    const parts = [[d.day.served.saved ?? 0, "#1db954"], [d.day.served.fetched ?? 0, "#3b82f6"], [d.day.served.fix ?? 0, "#a855f7"], [d.day.missing, "#9aa3b0"]];
+    const group = el("g", {}, svg);
+    el("title", {}, group).textContent = d.date + ": " + d.day.asked + " asked, " + (d.day.served.saved ?? 0) + " saved, " + (d.day.served.fetched ?? 0) + " fetched, " + (d.day.served.fix ?? 0) + " fixes, " + d.day.missing + " no lyrics";
+    for (const [n, colour] of parts) {
+      const h = (height - bottom - top) * n / most;
+      if (h > 0) el("rect", { x: left + i * slot + slot * 0.18, y: y - h, width: slot * 0.64, height: h, rx: 2, fill: colour }, group);
+      y -= h;
+    }
+    if (days.length <= 14 || i % 3 === 0) el("text", { x: left + i * slot + slot / 2, y: height - 6, "text-anchor": "middle", class: "axis" }, svg).textContent = d.date.slice(5);
+  });
+  $("chart").replaceChildren(days.length ? svg : Object.assign(document.createElement("p"), { className: "empty", textContent: "Nothing counted yet." }));
+
+  const wins = {};
+  for (const d of state.days) for (const [id, n] of Object.entries(d.day.wins)) wins[id] = (wins[id] ?? 0) + n;
+  const all = Object.values(wins).reduce((a, b) => a + b, 0);
+  const share = $("share");
+  share.replaceChildren();
+  if (!all) share.append(Object.assign(document.createElement("p"), { className: "empty", textContent: "No picks yet." }));
+  for (const [id, n] of Object.entries(wins).sort((a, b) => b[1] - a[1])) {
+    const line = document.createElement("div");
+    line.className = "line";
+    const name = document.createElement("span"); name.textContent = sourceName(id);
+    const track = document.createElement("div"); track.className = "track";
+    const fill = document.createElement("div"); fill.className = "fill"; fill.style.width = (100 * n / all).toFixed(1) + "%";
+    track.append(fill);
+    const pct = document.createElement("span"); pct.className = "soft"; pct.style.textAlign = "right"; pct.textContent = Math.round(100 * n / all) + "%";
+    line.title = n.toLocaleString() + " picks";
+    line.append(name, track, pct);
+    share.append(line);
+  }
+}
+
+// History: the fixes before each change, to go back to.
+async function showHistory() {
+  const body = $("history");
+  try {
+    const entries = await api("history");
+    body.replaceChildren();
+    if (entries.length === 0) empty(body, 4, "No changes yet.");
+    for (const h of entries) {
+      const row = body.insertRow();
+      cell(row, when(h.at), "when"); cell(row, h.change); cell(row, h.fixes, "num");
+      button(cell(row, "", "actions"), "Go back to this", () => {
+        if (confirm("Put the fixes back as they were before \"" + h.change + "\"? The fixes now are kept in the history.")) {
+          act("restore", { id: h.id }, "The fixes are as they were before: " + h.change + ".").then(showHistory);
+        }
+      }, "small");
+    }
+  } catch (e) { say(e.message, true); }
+}
+
+// Saved songs: search them by name, forget one, or look it up.
+// The server sends one page at a time: the list can hold thousands of songs.
+let savedPage = 1;
+async function showSaved() {
+  const body = $("saved");
+  try {
+    const { total, songs } = await api("saved?q=" + encodeURIComponent($("savedq").value.trim()) + "&page=" + savedPage);
+    body.replaceChildren();
+    showPager($("savedpager"), savedPage, total, "songs", page => { savedPage = page; showSaved().then(() => $("saved").closest(".panel").scrollIntoView({ block: "start" })); });
+    if (songs.length === 0) empty(body, 5, $("savedq").value.trim() ? "No song matches." : "No songs in the list yet.");
+    for (const s of songs) {
+      const row = body.insertRow();
+      songCell(row, s.title, s.artist); cell(row, length(s.duration), "num");
+      const what = cell(row, "", "choice");
+      const badge = document.createElement("span");
+      badge.className = "badge" + (s.fix ? " good" : "");
+      badge.textContent = s.fix ? (s.choice ? "Fixed: always " + sourceName(s.choice) : "Fixed by hand") : sourceName(s.choice);
+      what.append(badge);
+      cell(row, s.fix ? "" : when(s.saved), "when");
+      const td = cell(row, "", "actions");
+      button(td, "Look up", () => { go("lookup"); lookUp(songOf(s)); }, "small");
+      if (s.fix) button(td, "Edit fix…", () => editFix(s), "small");
+      else button(td, "Forget", () => act("forget", { ...songOf(s), choice: s.choice }, "Forgot the saved lyrics of " + s.title + ".").then(showSaved), "small danger");
+    }
+  } catch (e) { say(e.message, true); }
+}
+$("savedform").addEventListener("submit", event => { event.preventDefault(); savedPage = 1; showSaved(); });
+
+// Fixes in pages, so a long list stays quick to scan; a search starts again on the first page.
+const fixesPerPage = 20;
+let fixPage = 1;
 
 function showFixes() {
   const body = $("fixes");
   body.replaceChildren();
   const search = $("fsearch").value.trim().toLowerCase();
-  const shown = fixes.filter(f => !search || f.songs.some(s => (s.title + " " + s.artist).toLowerCase().includes(search)));
+  const matching = fixes.filter(f => !search || f.songs.some(s => (s.title + " " + s.artist).toLowerCase().includes(search)));
+  const pages = Math.max(1, Math.ceil(matching.length / fixesPerPage));
+  fixPage = Math.min(Math.max(1, fixPage), pages);
+  const shown = matching.slice((fixPage - 1) * fixesPerPage, fixPage * fixesPerPage);
+  showPager($("fixpager"), fixPage, matching.length, "fixes", page => { fixPage = page; showFixes(); $("fixes").closest(".panel").scrollIntoView({ block: "start" }); });
   if (shown.length === 0) empty(body, 4, fixes.length ? "No fix matches." : "No fixes.");
   for (const f of shown) {
     const row = body.insertRow();
     const songs = cell(row, "");
-    f.songs.forEach((s, i) => songs.append(...(i ? [document.createElement("br")] : []), s.title + " - " + s.artist + " (" + length(s.duration) + ")"));
+    f.songs.forEach((s, i) => {
+      const line = document.createElement("div");
+      const name = document.createElement("strong");
+      name.textContent = s.title;
+      line.append(name, " · " + s.artist + " ");
+      const len = document.createElement("span");
+      len.className = "soft";
+      len.textContent = length(s.duration);
+      line.append(len);
+      songs.append(line);
+    });
     cell(row, f.source ? "Always " + sourceName(f.source) : f.lines + " lines");
     cell(row, f.source ? "" : f.words ? "Word by word" : "By line");
     const td = cell(row, "", "actions");
-    button(td, "Edit…", () => editFix(f.songs[0]));
+    button(td, "Edit…", () => editFix(f.songs[0]), "small");
     button(td, "Remove", () => {
       if (confirm("Remove the fix for " + f.songs.map(s => s.title).join(", ") + "? The sources' lyrics come back.")) {
         act("unfix", f.songs.map(songOf), "Removed the fix for " + f.songs[0].title + ".");
       }
-    });
+    }, "small danger");
   }
 }
 
-// Looking up a song: what the server holds for it and what each source answers now.
+// Pages of 20 under a list: the first, the last, and two either side of the current page.
+function showPager(pager, current, count, noun, open) {
+  pager.replaceChildren();
+  if (count <= fixesPerPage) return;
+  const pages = Math.ceil(count / fixesPerPage);
+  const info = document.createElement("span");
+  info.className = "soft";
+  info.textContent = ((current - 1) * fixesPerPage + 1) + "–" + Math.min(current * fixesPerPage, count) + " of " + count + " " + noun;
+  const nav = document.createElement("div");
+  nav.className = "pages";
+  const to = page => () => open(page);
+  button(nav, "‹ Previous", to(current - 1), "small");
+  nav.lastChild.previousSibling.disabled = current === 1;
+  let last = 0;
+  for (let page = 1; page <= pages; page++) {
+    if (page !== 1 && page !== pages && Math.abs(page - current) > 2) continue;
+    if (page - last > 1) { const gap = document.createElement("span"); gap.className = "gap"; gap.textContent = "…"; nav.append(gap); }
+    button(nav, String(page), to(page), "small");
+    if (page === current) nav.lastChild.previousSibling.setAttribute("aria-current", "page");
+    last = page;
+  }
+  button(nav, "Next ›", to(current + 1), "small");
+  nav.lastChild.previousSibling.disabled = current === pages;
+  pager.append(info, nav);
+}
+
+// Looking up a song: what the server holds for it and what each source answers now. Only the latest lookup is
+// drawn, in place of the one before: an answer takes seconds, and clicking again must not stack the results.
 let looked = null;
+let lookups = 0;
+
+// The last songs looked up, kept in this browser only, to go back to one with a click.
+function showRecent() {
+  const list = JSON.parse(localStorage.getItem("recentLookups") || "[]");
+  const recent = $("recent");
+  recent.replaceChildren();
+  if (list.length === 0) return;
+  recent.append(Object.assign(document.createElement("span"), { className: "soft", textContent: "Recent:" }));
+  for (const song of list) button(recent, song.title + " · " + song.artist, () => lookUp(song), "small");
+  button(recent, "Clear", () => { localStorage.removeItem("recentLookups"); showRecent(); }, "small");
+}
+
+function remember(song) {
+  const list = JSON.parse(localStorage.getItem("recentLookups") || "[]").filter(s => !(s.title === song.title && s.artist === song.artist));
+  localStorage.setItem("recentLookups", JSON.stringify([songOf(song), ...list].slice(0, 8)));
+  showRecent();
+}
+showRecent();
+
+// Two sources' lines side by side, paired when they start within 1.5 s, with how far apart they start.
+function lrcLines(lrc) {
+  const lines = [];
+  for (const raw of lrc.split("\n")) {
+    const m = raw.match(/^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/);
+    if (m) lines.push({ at: Number(m[1]) * 60 + Number(m[2]), text: m[3].replace(/<\d+:\d+(?:\.\d+)?>/g, "").trim() });
+  }
+  return lines.sort((a, b) => a.at - b.at);
+}
+
+function compare(song, a, b) {
+  const one = lrcLines(a.lrc), two = lrcLines(b.lrc);
+  $("ctitle").textContent = "Compare: " + song.title;
+  $("csub").textContent = a.label + ": " + one.length + " lines. " + b.label + ": " + two.length + " lines. Amber marks lines more than 0.3 s apart.";
+  $("ca").textContent = a.label; $("cb").textContent = b.label;
+  const body = $("compared");
+  body.replaceChildren();
+  const clock = t => Math.floor(t / 60) + ":" + (t % 60).toFixed(2).padStart(5, "0");
+  let i = 0, j = 0;
+  while (i < one.length || j < two.length) {
+    const x = one[i], y = two[j];
+    const row = body.insertRow();
+    if (x && y && Math.abs(x.at - y.at) <= 1.5) {
+      cell(row, clock(Math.min(x.at, y.at)), "t"); cell(row, x.text); cell(row, y.text);
+      const apart = Math.abs(x.at - y.at);
+      cell(row, apart ? (apart.toFixed(2) + " s") : "", apart > 0.3 ? "off" : "num t");
+      i++; j++;
+    } else if (x && (!y || x.at < y.at)) {
+      cell(row, clock(x.at), "t"); cell(row, x.text); cell(row, "only in " + a.label, "missing"); cell(row, "");
+      i++;
+    } else {
+      cell(row, clock(y.at), "t"); cell(row, "only in " + b.label, "missing"); cell(row, y.text); cell(row, "");
+      j++;
+    }
+  }
+  $("comparer").showModal();
+}
+$("cclose").addEventListener("click", () => $("comparer").close());
+
+function badge(parent, text, kind) {
+  const b = document.createElement("span");
+  b.className = "badge" + (kind ? " " + kind : "");
+  b.textContent = text;
+  parent.append(b);
+}
 
 async function lookUp(song) {
   $("ltitle").value = song.title; $("lartist").value = song.artist; $("lduration").value = song.duration || "";
+  const mine = ++lookups;
   const out = $("lookres");
-  out.replaceChildren();
-  say("Asking every source about " + song.title + "…");
+  const go = $("lookform").querySelector("button[type=submit]");
+  const card = document.createElement("div");
+  card.className = "card";
+  card.setAttribute("aria-busy", "true");
+  card.textContent = "Asking every source about " + song.title + "…";
+  out.replaceChildren(card);
+  go.disabled = true;
+  go.textContent = "Looking up…";
   try {
     const r = await api("lookup", song);
+    if (mine !== lookups) return;
     looked = song;
-    const facts = document.createElement("p");
-    facts.textContent = (r.fix ? "Fixed: " + (r.fix.source ? "always " + sourceName(r.fix.source) : "lyrics by hand") + ". " : "Not fixed. ")
-      + (r.savedAt ? "Saved on the server " + when(r.savedAt) + "." : "Not saved on the server.")
-      + (r.picked ? " The sources' pick now: " + sourceName(r.picked) + "." : " No source has synced lyrics.");
+    remember(song);
+
+    const head = document.createElement("div");
+    head.className = "card-head";
+    const who = document.createElement("div");
+    const name = document.createElement("h3");
+    name.textContent = song.title + " · " + song.artist;
+    const facts = document.createElement("div");
+    facts.className = "badges";
+    badge(facts, song.duration ? length(song.duration) : "Any length");
+    badge(facts, r.fix ? "Fixed: " + (r.fix.source ? "always " + sourceName(r.fix.source) : "lyrics by hand") : "Not fixed", r.fix ? "good" : "");
+    badge(facts, r.savedAt ? "Saved " + when(r.savedAt) : "Not saved on the server");
+    badge(facts, r.picked ? "Pick: " + sourceName(r.picked) : "No source has synced lyrics", r.picked ? "good" : "bad");
+    who.append(name, facts);
+    const actions = document.createElement("div");
+    button(actions, "Preview the server's answer", () => previewServer(song), "small");
+    button(actions, "Fix…", () => openFixer([song]), "small");
+    button(actions, "Forget saved", () => act("forget", song, "Forgot every saved copy of " + song.title + "."), "small");
+    head.append(who, actions);
+
+    const chosen = new Set();
+    const compareButton = document.createElement("button");
+    compareButton.type = "button";
+    compareButton.className = "small";
+    compareButton.disabled = true;
+    compareButton.textContent = "Compare two";
+    compareButton.title = "Tick two sources to see their lines side by side";
+    compareButton.addEventListener("click", () => { const [a, b] = r.sources.filter(x => chosen.has(x.id)); compare(song, a, b); });
+    actions.prepend(compareButton);
     const table = document.createElement("table");
-    table.innerHTML = "<thead><tr><th>Source</th><th>Answer</th><th>Timing</th><th></th></tr></thead>";
+    table.innerHTML = "<thead><tr><th class=\"pick\"></th><th>Source</th><th>Answer</th><th>Timing</th><th></th></tr></thead>";
     const body = table.createTBody();
     for (const s of r.sources) {
       const row = body.insertRow();
-      cell(row, s.label + (s.id === r.picked ? " (picked)" : ""));
+      row.className = s.id === r.picked ? "picked" : s.lines ? "" : "none";
+      const pick = cell(row, "", "pick");
+      if (s.lines) {
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.setAttribute("aria-label", "Compare " + s.label);
+        box.addEventListener("change", () => {
+          if (box.checked) chosen.add(s.id); else chosen.delete(s.id);
+          // Two at a time: the oldest ticked one makes way.
+          if (chosen.size > 2) { const first = [...chosen][0]; chosen.delete(first); table.querySelector(`input[data-id="${first}"]`).checked = false; }
+          compareButton.disabled = chosen.size !== 2;
+        });
+        box.dataset.id = s.id;
+        pick.append(box);
+      }
+      cell(row, s.label);
       cell(row, !s.reached ? "Did not answer" : s.lines ? s.lines + " lines" : "No synced lyrics", s.reached ? "" : "error");
       cell(row, s.lines ? (s.words ? "Word by word" : "By line") : "");
       const td = cell(row, "", "actions");
       if (s.lines) {
-        button(td, "Preview", () => previewText(s.label, s.lrc));
-        button(td, "Start a fix from this", () => openFixer([song], s.lrc));
-        button(td, "Always use this", () => {
+        button(td, "Preview", () => previewText(s.label, s.lrc), "small");
+        button(td, "Fix from this", () => openFixer([song], s.lrc), "small");
+        button(td, "Always use", () => {
           if (confirm(song.title + " will always get " + s.label + "'s lyrics.")) act("fix", { songs: [song], source: s.id }, song.title + " now always gets " + s.label + "'s lyrics.");
-        });
+        }, "small");
       }
     }
-    const actions = document.createElement("p");
-    button(actions, "Preview the server's answer", () => previewServer(song));
-    button(actions, "Fix…", () => openFixer([song]));
-    button(actions, "Forget saved", () => act("forget", song, "Forgot every saved copy of " + song.title + "."));
-    out.append(facts, table, actions);
+
+    card.removeAttribute("aria-busy");
+    card.replaceChildren(head, table);
     say("");
-  } catch (e) { say(e.message, true); }
+  } catch (e) {
+    if (mine !== lookups) return;
+    out.replaceChildren();
+    say(e.message, true);
+  } finally {
+    if (mine === lookups) {
+      go.disabled = false;
+      go.textContent = "Look up";
+    }
+  }
 }
 
 $("lookform").addEventListener("submit", async event => {
@@ -548,7 +1270,7 @@ $("fixform").addEventListener("submit", async event => {
 });
 $("fixcancel").addEventListener("click", () => $("fixer").close());
 $("newfix").addEventListener("click", () => openFixer([]));
-$("fsearch").addEventListener("input", showFixes);
+$("fsearch").addEventListener("input", () => { fixPage = 1; showFixes(); });
 $("undo").addEventListener("click", () => {
   if (confirm("Undo the last change to the fixes? Undoing again brings it back.")) act("undo", {}, "Undid the last change to the fixes.");
 });
@@ -556,23 +1278,31 @@ $("refresh").addEventListener("click", () => load().then(() => say("Refreshed.")
 $("signout").addEventListener("click", signOut);
 
 function signOut() {
-  // A Discord session ends on the server too; the admin token stays valid, so this one call may fail unheard.
-  if (token) fetch("/admin/api/signout", { method: "POST", headers: { "Authorization": "Bearer " + token } }).catch(() => {});
-  token = "";
-  sessionStorage.removeItem("adminToken");
+  fetch("/admin/api/signout", { method: "POST" }).catch(() => {});
+  signedOut();
+}
+
+function signedOut() {
   $("main").hidden = true;
+  $("topactions").hidden = true;
   $("signin").hidden = false;
   $("stats").textContent = "Sign in to see reports and fixes.";
 }
 
-async function signIn() {
+async function signIn(quiet) {
   try {
+    if (token) await api("session", {});
+    token = "";
     await load();
-    sessionStorage.setItem("adminToken", token);
     $("main").hidden = false;
+    $("topactions").hidden = false;
+    show();
     $("signin").hidden = true;
     say("");
-  } catch (e) { say(e.message, true); }
+  } catch (e) {
+    token = "";
+    if (!quiet) say(e.message, true);
+  }
 }
 
 $("signin").addEventListener("submit", event => {
@@ -583,13 +1313,32 @@ $("signin").addEventListener("submit", event => {
 });
 
 // Back from Discord: the session or the refusal comes in the fragment, which is cleared so it stays out of history.
+// Back from Discord the fragment holds the session or the refusal; otherwise it names the page shown.
 const landed = new URLSearchParams(location.hash.slice(1));
-if (location.hash) history.replaceState(null, "", location.pathname);
-if (landed.get("session")) token = landed.get("session");
-else if (landed.has("denied")) say("Discord sign-in refused: only the owner's account gets in.", true);
+if (["denied", "failed"].some(k => landed.has(k))) history.replaceState(null, "", location.pathname);
+
+const views = ["overview", "reports", "lookup", "fixes", "history", "saved", "health", "activity"];
+function show() {
+  const name = views.includes(location.hash.slice(1)) ? location.hash.slice(1) : "overview";
+  for (const v of document.querySelectorAll(".view")) v.hidden = v.dataset.view !== name;
+  for (const a of document.querySelectorAll(".side a")) {
+    if (a.dataset.go === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  window.scrollTo(0, 0);
+  // Only once signed in, with the source names loaded: sign-in draws the page again then.
+  if (sources.length && name === "history") showHistory();
+  if (sources.length && name === "saved") showSaved();
+}
+function go(name) {
+  if (location.hash === "#" + name) show(); else location.hash = name;
+}
+window.addEventListener("hashchange", show);
+show();
+if (landed.has("denied")) say("Discord sign-in refused: only the owner's account gets in.", true);
 else if (landed.has("failed")) say("Discord did not answer. Try again.", true);
 
-if (token) signIn();
+// A cookie from an earlier sign-in, or from Discord, gets straight in; without one the form stays.
+signIn(true);
 </script>
 </body>
 </html>

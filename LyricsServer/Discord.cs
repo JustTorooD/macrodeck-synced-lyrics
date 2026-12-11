@@ -33,6 +33,10 @@ public sealed partial class DiscordBot
     private readonly HttpClient _http;
     private readonly ConcurrentDictionary<int, Report> _open = new();
     private readonly Queue<DateTimeOffset> _sent = new();
+
+    // Source alerts count apart from reports: a flood of reports must not hide that a source went down.
+    private const int MaxAlertsPerHour = 10;
+    private readonly Queue<DateTimeOffset> _alerts = new();
     private string? _channel;
     private int _next;
 
@@ -94,6 +98,25 @@ public sealed partial class DiscordBot
         {
             _open.TryRemove(id, out _);
             _logger.LogWarning("Discord did not take the report message: {Error}", ex.Message);
+        }
+    }
+
+    /// <summary>Messages the owner a line of plain text, as a source that stopped answering; counted in the hourly limit.</summary>
+    public async Task TellAsync(string text)
+    {
+        if (!MaySend(_alerts, MaxAlertsPerHour))
+        {
+            return;
+        }
+
+        try
+        {
+            _channel ??= (await PostAsync("users/@me/channels", new { recipient_id = _owner }))?["id"]?.GetValue<string>();
+            await PostAsync($"channels/{_channel}/messages", new { content = text, allowed_mentions = new { parse = Array.Empty<string>() } });
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
+        {
+            _logger.LogWarning("Discord did not take the message: {Error}", ex.Message);
         }
     }
 
@@ -281,21 +304,23 @@ public sealed partial class DiscordBot
     // 4 with flag 64: a reply only the presser sees.
     private static object Private(string text) => new { type = 4, data = new { content = text, flags = 64 } };
 
-    private bool MaySend()
+    private bool MaySend() => MaySend(_sent, MaxPerHour);
+
+    private static bool MaySend(Queue<DateTimeOffset> sent, int max)
     {
-        lock (_sent)
+        lock (sent)
         {
-            while (_sent.Count > 0 && DateTimeOffset.UtcNow - _sent.Peek() > TimeSpan.FromHours(1))
+            while (sent.Count > 0 && DateTimeOffset.UtcNow - sent.Peek() > TimeSpan.FromHours(1))
             {
-                _sent.Dequeue();
+                sent.Dequeue();
             }
 
-            if (_sent.Count >= MaxPerHour)
+            if (sent.Count >= max)
             {
                 return false;
             }
 
-            _sent.Enqueue(DateTimeOffset.UtcNow);
+            sent.Enqueue(DateTimeOffset.UtcNow);
             return true;
         }
     }

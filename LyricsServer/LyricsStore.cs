@@ -17,6 +17,14 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
     private static readonly TimeSpan MaxAge = TimeSpan.FromDays(30);
     private readonly string _cache = Directory.CreateDirectory(Path.Combine(directory, "cache")).FullName;
     private readonly string _overrides = Path.Combine(directory, "overrides.json");
+
+    // The song behind each saved file, whose name is only a hash, so the admin page can search them: one line per save.
+    private readonly string _index = Path.Combine(directory, "saved.jsonl");
+    private readonly Lock _indexGate = new();
+
+    // Keys already in the index, read from it once; a song saved before the index existed is added the next time it is
+    // served, since only the request names it.
+    private HashSet<string>? _named;
     private readonly ConcurrentDictionary<string, Lazy<Task<(IReadOnlyList<LyricLine> Lines, bool Complete)>>> _fetching = new();
     private FixFile? _fixes;
 
@@ -39,7 +47,8 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
         if (track.Duration > TimeSpan.Zero && Read(path) is { } saved)
         {
             served?.Invoke("saved");
-            return (saved, true);
+            Name(key, track, choice, saved.Saved);
+            return (saved.Lines, true);
         }
 
         // Its own time limit, not the request's: a user who gives up must not cancel the fetch others wait for.
@@ -58,6 +67,7 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
                     var temporary = path + ".tmp";
                     await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(new Entry(DateTimeOffset.UtcNow, lines)), CancellationToken.None);
                     File.Move(temporary, path, overwrite: true);
+                    Name(key, track, choice, DateTimeOffset.UtcNow, again: true);
                 }
 
                 return (lines, complete);
@@ -72,6 +82,67 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
 
     /// <summary>Deletes a song's saved lyrics, so its next play asks the sources again.</summary>
     public void Forget(Track track, string choice) => File.Delete(Path.Combine(_cache, LyricsCache.KeyFor(track, choice) + ".json"));
+
+    /// <summary>
+    /// Saved songs whose title or artist holds the text, newest first; every saved song when it is empty. Songs saved
+    /// before the index existed are not in it until they are saved again.
+    /// </summary>
+    public IReadOnlyList<SavedSong> Search(string text)
+    {
+        lock (_indexGate)
+        {
+            return [.. Indexed()
+                .Where(s => text.Length == 0 || $"{s.Title} {s.Artist}".Contains(text, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(s => s.Saved)];
+        }
+    }
+
+    // Adds the song to the index: when saved again, or when served from a file the index does not name yet.
+    private void Name(string key, Track track, string choice, DateTimeOffset saved, bool again = false)
+    {
+        try
+        {
+            lock (_indexGate)
+            {
+                _named ??= [.. Indexed().Select(s => s.Key)];
+                if (_named.Add(key) || again)
+                {
+                    File.AppendAllText(_index, JsonSerializer.Serialize(new SavedSong(key, track.Title, track.Artist, track.Duration.TotalSeconds, choice, saved), JsonSerializerOptions.Web) + "\n");
+                }
+            }
+        }
+        // The list is for the admin page: a full disk must not cost a user the lyrics.
+        catch (IOException ex)
+        {
+            logger.LogWarning("A saved song could not be added to the index: {Error}", ex.Message);
+        }
+    }
+
+    // The newest line for each song still saved; a line that does not read is skipped.
+    private IEnumerable<SavedSong> Indexed()
+    {
+        if (!File.Exists(_index))
+        {
+            return [];
+        }
+
+        var songs = new Dictionary<string, SavedSong>();
+        foreach (var line in File.ReadLines(_index))
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<SavedSong>(line, JsonSerializerOptions.Web) is { Key.Length: > 0 } song)
+                {
+                    songs[song.Key] = song;
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return songs.Values.Where(s => File.Exists(Path.Combine(_cache, s.Key + ".json"))).ToList();
+    }
 
     /// <summary>When the song's lyrics were saved, or null when they are not.</summary>
     public DateTimeOffset? SavedAt(Track track, string choice)
@@ -107,6 +178,22 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
                     file.Delete();
                     deleted++;
                 }
+            }
+
+            // The index keeps only songs whose file is still there, once each.
+            try
+            {
+                lock (_indexGate)
+                {
+                    var kept = Indexed().ToList();
+                    File.WriteAllText(_index + ".tmp", string.Concat(kept.Select(s => JsonSerializer.Serialize(s, JsonSerializerOptions.Web) + "\n")));
+                    File.Move(_index + ".tmp", _index, overwrite: true);
+                    _named = [.. kept.Select(s => s.Key)];
+                }
+            }
+            catch (IOException ex)
+            {
+                logger.LogWarning("The saved songs' index could not be tidied: {Error}", ex.Message);
             }
 
             logger.LogInformation("Pruned {Deleted} saved songs", deleted);
@@ -156,13 +243,13 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
     public static IReadOnlyList<LyricLine> Lines(Fix fix) =>
         (fix.Lyrics ?? "").TrimStart().StartsWith('<') ? Lyrics.ParseTtml(fix.Lyrics!) : Lyrics.Parse(fix.Lyrics ?? "");
 
-    private static IReadOnlyList<LyricLine>? Read(string path)
+    private static Entry? Read(string path)
     {
         try
         {
             return File.Exists(path) && JsonSerializer.Deserialize<Entry>(File.ReadAllText(path)) is { Lines: not null } entry
                 && DateTimeOffset.UtcNow - entry.Saved < MaxAge
-                    ? entry.Lines
+                    ? entry
                     : null;
         }
         catch (Exception ex) when (ex is JsonException or IOException)
@@ -173,6 +260,9 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
 
     private sealed record Entry(DateTimeOffset Saved, IReadOnlyList<LyricLine> Lines);
 }
+
+/// <summary>A song the server saved lyrics for, as the admin page lists it; the key names its file.</summary>
+public sealed record SavedSong(string Key, string Title, string Artist, double Duration, string Choice, DateTimeOffset Saved);
 
 /// <summary>
 /// A song fixed by hand: its lyrics, LRC or TTML, replace whatever the sources give, for this length within 3 s, or for

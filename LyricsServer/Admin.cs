@@ -132,6 +132,8 @@ public sealed class Stats
 
     public sealed record SourceState(DateTimeOffset? LastAnswer, DateTimeOffset? LastFailure, int FailuresInARow);
 
+    private readonly Lock _sourceGate = new();
+
     public void Count(Action<Day> change)
     {
         lock (_gate)
@@ -152,11 +154,17 @@ public sealed class Stats
 
     public static void Add(Dictionary<string, long> counts, string key) => counts[key] = counts.GetValueOrDefault(key) + 1;
 
-    public void Source(string source, bool reached) =>
-        _sources.AddOrUpdate(
-            source,
-            _ => reached ? new(DateTimeOffset.UtcNow, null, 0) : new(null, DateTimeOffset.UtcNow, 1),
-            (_, old) => reached ? old with { LastAnswer = DateTimeOffset.UtcNow, FailuresInARow = 0 } : old with { LastFailure = DateTimeOffset.UtcNow, FailuresInARow = old.FailuresInARow + 1 });
+    /// <summary>Counts an answer or a failure; the failures in a row before and after it.</summary>
+    public (int Before, int After) Source(string source, bool reached)
+    {
+        lock (_sourceGate)
+        {
+            var old = _sources.GetValueOrDefault(source) ?? new(null, null, 0);
+            var now = reached ? old with { LastAnswer = DateTimeOffset.UtcNow, FailuresInARow = 0 } : old with { LastFailure = DateTimeOffset.UtcNow, FailuresInARow = old.FailuresInARow + 1 };
+            _sources[source] = now;
+            return (old.FailuresInARow, now.FailuresInARow);
+        }
+    }
 
     public IReadOnlyDictionary<string, SourceState> Sources => _sources;
 
@@ -213,6 +221,9 @@ public static partial class Admin
     // One lyrics file for many songs: the album and single of a track, its remaster, its clean version.
     private const int MaxSongs = 50;
 
+    // Earlier states of the fixes kept to go back to; the oldest goes first.
+    private const int MaxHistory = 30;
+
     private static readonly HttpClient SpotifyPages = new()
     {
         Timeout = TimeSpan.FromSeconds(10),
@@ -244,10 +255,9 @@ public static partial class Admin
     private static readonly HttpClient DiscordApi = new() { Timeout = TimeSpan.FromSeconds(10) };
 
     /// <summary>
-    /// Discord's OAuth2 sign-in: only the owner's account gets a session, handed to the page in the address's fragment,
-    /// which browsers never send to a server or in a Referer.
+    /// Discord's OAuth2 sign-in: only the owner's account gets a session, in the same cookie a token sign-in sets.
     /// </summary>
-    private static void MapDiscordLogin(this WebApplication app, DiscordLogin discord, ConcurrentDictionary<string, DateTimeOffset> sessions)
+    private static void MapDiscordLogin(this WebApplication app, DiscordLogin discord, Sessions sessions)
     {
         // Must match a Redirect in the Discord app exactly; Cloudflare's tunnel says the visitor came over https.
         static string Back(HttpRequest request) =>
@@ -308,15 +318,8 @@ public static partial class Admin
                     return Results.Redirect("/admin#denied");
                 }
 
-                var now = DateTimeOffset.UtcNow;
-                foreach (var old in sessions.Where(s => s.Value <= now))
-                {
-                    sessions.TryRemove(old.Key, out _);
-                }
-
-                var session = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-                sessions[session] = now.AddHours(12);
-                return Results.Redirect("/admin#session=" + session);
+                SetSession(context.Response, sessions.Create(DateTimeOffset.UtcNow));
+                return Results.Redirect("/admin");
             }
             catch (Exception ex) when (ex is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException
                 || (ex is TaskCanceledException && !token.IsCancellationRequested))
@@ -327,17 +330,31 @@ public static partial class Admin
         }).RequireRateLimiting("perUser");
     }
 
+    private const string SessionCookie = "admin_session";
+
+    // HttpOnly keeps it from the page's script; Strict keeps other sites from sending it; Secure since Cloudflare
+    // serves the page over https even though the tunnel reaches this server over http.
+    private static void SetSession(HttpResponse response, string session) =>
+        response.Cookies.Append(SessionCookie, session, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = true,
+            SameSite = SameSiteMode.Strict,
+            Path = "/admin",
+            MaxAge = Sessions.Lifetime,
+        });
+
     /// <param name="romaji">The romaji service, to tell whether it is up; null when there is none.</param>
     /// <param name="discord">Signing in with the owner's Discord account too; null when only the token works.</param>
     public static void MapAdmin(this WebApplication app, string token, string data, Reports reports, LyricsStore store, LyricsSources sources, Stats stats, Uri? romaji, DiscordLogin? discord)
     {
         var page = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "admin.html"));
-        var expected = Encoding.UTF8.GetBytes("Bearer " + token);
-        // Discord sign-ins, each good for 12 hours; in memory only, so a restart signs the owner out.
-        var sessions = new ConcurrentDictionary<string, DateTimeOffset>();
+        var sessions = new Sessions(Path.Combine(data, "sessions.json"));
         var overrides = Path.Combine(data, "overrides.json");
         // The fixes as they were before the last change, so one change can be undone.
         var backup = overrides + ".bak";
+        // The fixes before each change, as history/<ticks>.json, so any of the last few can be brought back.
+        var history = Directory.CreateDirectory(Path.Combine(data, "history")).FullName;
         var fixing = new SemaphoreSlim(1, 1);
 
         // The page holds no data: it asks the API below with the token typed into it.
@@ -355,19 +372,32 @@ public static partial class Admin
         }
 
         var api = app.MapGroup("/admin/api")
-            .RequireRateLimiting("perUser")
+            .RequireRateLimiting("admin")
             .AddEndpointFilter(async (context, next) =>
             {
-                var header = context.HttpContext.Request.Headers.Authorization.ToString();
-                var allowed = CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(header), expected)
-                    || (header.StartsWith("Bearer ", StringComparison.Ordinal)
-                        && sessions.TryGetValue(header[7..], out var until) && until > DateTimeOffset.UtcNow);
-                return allowed ? await next(context) : Results.Unauthorized();
+                var request = context.HttpContext.Request;
+                return sessions.Allowed(request.Headers.Authorization.ToString(), request.Cookies[SessionCookie], token, DateTimeOffset.UtcNow)
+                    ? await next(context)
+                    : Results.Unauthorized();
             });
 
-        api.MapPost("/signout", (HttpRequest request) =>
+        // Signed in with the token: a cookie keeps the browser signed in, so the token is typed once a month. Only the
+        // token makes one: a cookie that could make another would never run out.
+        api.MapPost("/session", (HttpContext context) =>
         {
-            sessions.TryRemove(request.Headers.Authorization.ToString().Replace("Bearer ", "", StringComparison.Ordinal), out _);
+            if (!Sessions.HasToken(context.Request.Headers.Authorization.ToString(), token))
+            {
+                return Results.Unauthorized();
+            }
+
+            SetSession(context.Response, sessions.Create(DateTimeOffset.UtcNow));
+            return Results.NoContent();
+        });
+
+        api.MapPost("/signout", (HttpContext context) =>
+        {
+            sessions.Remove(context.Request.Cookies[SessionCookie]);
+            context.Response.Cookies.Delete(SessionCookie, new CookieOptions { Path = "/admin" });
             return Results.NoContent();
         });
 
@@ -427,11 +457,14 @@ public static partial class Admin
         });
 
         // The server's saved lyrics for the song go, so its next play asks the sources again; without a choice, those
-        // of every choice.
+        // of every choice, custom priority orders too, as the saved songs list names them.
         api.MapPost("/forget", (SongRequest song) =>
         {
             var track = new Track(song.Title, song.Artist, "", TimeSpan.FromSeconds(song.Duration ?? 0));
-            foreach (var choice in song.Choice is null ? LyricsChoices.All.Select(c => c.Id) : [LyricsChoices.Read(song.Choice)])
+            var every = LyricsChoices.All.Select(c => c.Id)
+                .Concat(store.Search(song.Title).Where(s => s.Title == song.Title && s.Artist == song.Artist).Select(s => s.Choice))
+                .Distinct();
+            foreach (var choice in song.Choice is null ? every : [LyricsChoices.Read(song.Choice)])
             {
                 store.Forget(track, choice);
             }
@@ -442,6 +475,64 @@ public static partial class Admin
         api.MapPost("/dismiss", async (SongRequest song) =>
         {
             await reports.DismissAsync(song.Title, song.Artist, song.Duration);
+            return Results.NoContent();
+        });
+
+        // Songs fixed by hand, then saved songs, by title or artist: every song the server answers without asking the
+        // sources. A fix is served before any saved copy, so it comes first.
+        api.MapGet("/saved", (string? q, int? page) =>
+        {
+            var text = (q ?? "").Trim();
+            var fixedSongs = ReadFixes(overrides)
+                .Where(f => text.Length == 0 || $"{f.Title} {f.Artist}".Contains(text, StringComparison.OrdinalIgnoreCase))
+                .Select(f => new { title = f.Title, artist = f.Artist, duration = f.Duration, choice = f.Source ?? "", saved = (DateTimeOffset?)null, fix = true });
+            var savedSongs = store.Search(text)
+                .Select(s => new { title = s.Title, artist = s.Artist, duration = s.Duration, choice = s.Choice, saved = (DateTimeOffset?)s.Saved, fix = false });
+            var all = fixedSongs.Concat(savedSongs).ToList();
+            return Results.Ok(new { total = all.Count, songs = all.Skip((Math.Clamp(page ?? 1, 1, 100_000) - 1) * 20).Take(20) });
+        });
+
+        api.MapGet("/history", () => Results.Ok(
+            new DirectoryInfo(history).GetFiles("*.json")
+                .OrderByDescending(f => f.Name)
+                .Select(f =>
+                {
+                    try
+                    {
+                        var entry = JsonSerializer.Deserialize<HistoryEntry>(File.ReadAllText(f.FullName), JsonSerializerOptions.Web);
+                        return entry is null ? null : new { id = Path.GetFileNameWithoutExtension(f.Name), entry.At, entry.Change, fixes = entry.Fixes.Count };
+                    }
+                    catch (JsonException)
+                    {
+                        return null;
+                    }
+                })
+                .OfType<object>()));
+
+        // Puts the fixes back as they were before that change; the fixes now go into the history first.
+        api.MapPost("/restore", async (RestoreRequest restore) =>
+        {
+            if (!HistoryId().IsMatch(restore.Id ?? "") || !File.Exists(Path.Combine(history, restore.Id + ".json")))
+            {
+                return Results.Text("That earlier state is not kept any more.", statusCode: StatusCodes.Status404NotFound);
+            }
+
+            HistoryEntry? entry;
+            try
+            {
+                entry = JsonSerializer.Deserialize<HistoryEntry>(File.ReadAllText(Path.Combine(history, restore.Id + ".json")), JsonSerializerOptions.Web);
+            }
+            catch (Exception ex) when (ex is JsonException or IOException)
+            {
+                entry = null;
+            }
+
+            if (entry?.Fixes is null)
+            {
+                return Results.Text("That earlier state could not be read.", statusCode: StatusCodes.Status409Conflict);
+            }
+
+            await UpdateFixesAsync("Went back to before: " + entry.Change, _ => [.. entry.Fixes]);
             return Results.NoContent();
         });
 
@@ -535,7 +626,7 @@ public static partial class Admin
 
             // One write, so Undo takes back the whole edit.
             var gone = songs.Concat((fix.Replaces ?? []).Where(ValidSong)).ToList();
-            await UpdateFixesAsync(fixes => [
+            await UpdateFixesAsync((source is null ? "Fixed " : "Always " + source + " for ") + string.Join(", ", songs.Select(s => s.Title)), fixes => [
                 .. fixes.Where(f => !gone.Any(s => SameFix(f, s.Title, s.Artist, s.Duration!.Value))),
                 .. songs.Select(s => new Fix(s.Title, s.Artist, s.Duration!.Value, text, source)),
             ]);
@@ -560,7 +651,7 @@ public static partial class Admin
 
         api.MapPost("/unfix", async (SongRequest[] songs) =>
         {
-            await UpdateFixesAsync(fixes => [.. fixes.Where(f => !songs.Any(s => SameFix(f, s.Title, s.Artist, s.Duration ?? 0)))]);
+            await UpdateFixesAsync("Removed the fix for " + string.Join(", ", songs.Select(s => s.Title)), fixes => [.. fixes.Where(f => !songs.Any(s => SameFix(f, s.Title, s.Artist, s.Duration ?? 0)))]);
             return Results.NoContent();
         });
 
@@ -575,6 +666,7 @@ public static partial class Admin
                     return Results.Text("There is no change to undo.", statusCode: StatusCodes.Status409Conflict);
                 }
 
+                var before = ReadFixes(overrides);
                 var swap = overrides + ".swap";
                 File.Copy(backup, swap, overwrite: true);
                 if (File.Exists(overrides))
@@ -583,6 +675,7 @@ public static partial class Admin
                 }
 
                 File.Move(swap, overrides, overwrite: true);
+                Remember("Undo", before);
                 return Results.NoContent();
             }
             finally
@@ -591,12 +684,26 @@ public static partial class Admin
             }
         });
 
-        async Task UpdateFixesAsync(Func<List<Fix>, List<Fix>> change)
+        // The fixes before a change, kept under it once it is saved, so a failed change leaves no entry; only inside the
+        // fixing lock.
+        void Remember(string change, List<Fix> before)
+        {
+            var temporary = Path.Combine(history, "next.tmp");
+            File.WriteAllText(temporary, JsonSerializer.Serialize(new HistoryEntry(DateTimeOffset.UtcNow, change, before), JsonSerializerOptions.Web));
+            File.Move(temporary, Path.Combine(history, DateTime.UtcNow.Ticks.ToString(CultureInfo.InvariantCulture) + ".json"), overwrite: true);
+            foreach (var old in new DirectoryInfo(history).GetFiles("*.json").OrderByDescending(f => f.Name).Skip(MaxHistory))
+            {
+                old.Delete();
+            }
+        }
+
+        async Task UpdateFixesAsync(string label, Func<List<Fix>, List<Fix>> change)
         {
             await fixing.WaitAsync();
             try
             {
-                var changed = change(ReadFixes(overrides));
+                var before = ReadFixes(overrides);
+                var changed = change(before);
                 if (File.Exists(overrides))
                 {
                     File.Copy(overrides, backup, overwrite: true);
@@ -606,6 +713,7 @@ public static partial class Admin
                 var temporary = overrides + ".tmp";
                 await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(changed, new JsonSerializerOptions(JsonSerializerOptions.Web) { WriteIndented = true }));
                 File.Move(temporary, overrides, overwrite: true);
+                Remember(label, before);
             }
             finally
             {
@@ -613,6 +721,14 @@ public static partial class Admin
             }
         }
     }
+
+    public sealed record RestoreRequest(string? Id);
+
+    /// <param name="Change">What replaced these fixes.</param>
+    private sealed record HistoryEntry(DateTimeOffset At, string Change, List<Fix> Fixes);
+
+    [GeneratedRegex(@"^\d{1,20}$")]
+    private static partial Regex HistoryId();
 
     private static bool ValidSong(SongRequest? song) =>
         song?.Title is { Length: > 0 and <= 300 } && song.Artist is { Length: > 0 and <= 300 } && song.Duration is >= 0 and <= 7200;
