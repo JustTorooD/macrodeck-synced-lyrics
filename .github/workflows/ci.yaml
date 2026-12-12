@@ -32,6 +32,10 @@ jobs:
       - name: Test
         run: dotnet test macrodeck-synced-lyrics.slnx -c Release --no-build
 
+      # Node comes with the runners; the extension and its test need no packages.
+      - name: Test the Spicetify extension
+        run: node --test spicetify/synced-lyrics.test.js
+
       # The Linux build compiles the MPRIS source instead of the Windows one.
       - name: Build for Linux
         if: runner.os == 'Linux'

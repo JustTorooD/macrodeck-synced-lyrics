@@ -10,7 +10,7 @@ reasons behind the design choices. Read both before changing behaviour.
 SpotifyLyrics/
   Program.cs              builder chain, nothing else
   manifest.json           identity, version, entrypoint, compatibility
-  macrodeck-build.json    the win-x64 publish target
+  macrodeck-build.json    the win-x64 and linux-x64 publish targets
   LyricsIntegration.cs    the widget: settings, layouts, updates sent to Macro Deck
   LyricsEngine.cs         one per widget: follows the song, fetches, retries
   LyricsSources.cs        the lyrics sources and how their answers are compared
@@ -22,10 +22,13 @@ SpotifyLyrics/
   Mpris.cs                the "this PC" source on Linux: MPRIS through gdbus, no D-Bus package
   Spicetify.cs            the Spicetify source: a WebSocket on 127.0.0.1:43220 for spicetify/synced-lyrics.js;
                           SpicetifyExtension installs or removes it through the user's spicetify CLI
-spicetify/synced-lyrics.js the Spicetify extension users install; it talks only to that port; the plugin embeds it
+spicetify/synced-lyrics.js the Spicetify extension users install; it talks only to that port; the plugin embeds it;
+                          synced-lyrics.test.js beside it runs it against a stand-in for Spotify
 SpotifyLyrics.Tests/
   Checks.cs               one NUnit test that runs every check, including the update size limit; it also compiles
                           LyricsServer/LyricsStore.cs to check what the server saves
+LyricsServer.Tests/       starts the real server on a free port and asks it over HTTP: the admin page's door, fixes,
+                          history, forgetting, limits, the bot's messages; it never reaches a lyrics source
 LyricsServer/             lyrics.solotoro.dev: the same comparison for every user, built from the plugin's own
                           Lyrics.cs, LyricsSources.cs, LyricsCache.cs and Romanization.cs; overrides.json in its data folder fixes a song,
                           reports.jsonl there lists songs users reported as wrong; Pinyin.cs adds Chinese readings from
@@ -86,6 +89,10 @@ README says.
 - A widget update must stay under Macro Deck's 64 KB limit, and all five layouts travel in each update.
   Raising `Lyrics.MaxWordsByWord` or `Lyrics.MaxAdLibWordsByWord`, the most lines shown, or the layouts of the lines
   around the current one means rerunning the size check in `Checks.cs` with the new worst case.
+- A change to the lines' sizes or layouts is looked at before a release: a short, a medium and a long line, at the
+  default settings and at 9 lines, 50% spacing and font size 21. `Checks.cs` checks how far the size drops between
+  layouts at every setting, not whether it looks right. Offer a test build to the user who asked for it.
+- A bug fix comes with a test that fails without it: put the bug back once to see it fail.
 - A custom priority order travels inside the lyrics choice (`priority:` and its sources), so the saved lyrics, the
   server's answer and a report all follow it. It is saved as the `providerOrder` list; until that is saved,
   `providerPriority1` to `7` from the contributor's build are read, so their users keep their order.
@@ -101,6 +108,7 @@ README says.
 ```powershell
 dotnet build macrodeck-synced-lyrics.slnx -c Release -warnaserror
 dotnet test macrodeck-synced-lyrics.slnx
+node --test spicetify/synced-lyrics.test.js
 macrodeck-plugin test --project SpotifyLyrics --required-only
 cd SpotifyLyrics; macrodeck-plugin build --output dist
 macrodeck-plugin validate --level publication --artifact dist/<id>-<version>.macroDeckPlugin

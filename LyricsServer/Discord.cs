@@ -38,16 +38,20 @@ public sealed partial class DiscordBot
     private const int MaxAlertsPerHour = 10;
     private readonly Queue<DateTimeOffset> _alerts = new();
     private string? _channel;
-    private int _next;
 
-    public DiscordBot(string token, string owner, Reports reports, LyricsStore store, ILogger logger)
+    // Buttons carry these numbers, and messages outlive a restart: starting from the clock, an old button never gets the
+    // number of a new report.
+    private int _next = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    /// <param name="handler">Answers in Discord's place in a test.</param>
+    public DiscordBot(string token, string owner, Reports reports, LyricsStore store, ILogger logger, HttpMessageHandler? handler = null)
     {
         _token = token;
         _owner = owner;
         _reports = reports;
         _store = store;
         _logger = logger;
-        _http = new HttpClient { BaseAddress = new Uri("https://discord.com/api/v10/"), Timeout = TimeSpan.FromSeconds(15) };
+        _http = new HttpClient(handler ?? new HttpClientHandler()) { BaseAddress = new Uri("https://discord.com/api/v10/"), Timeout = TimeSpan.FromSeconds(15) };
         _http.DefaultRequestHeaders.Authorization = new("Bot", token);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("DiscordBot (https://lyrics.solotoro.dev, 1.2)");
     }
@@ -63,7 +67,11 @@ public sealed partial class DiscordBot
     /// <summary>Messages the owner about a report, unless the song is already waiting in their messages.</summary>
     public async Task NotifyAsync(Report report)
     {
-        if (_open.Values.Any(r => Reports.Same(r, report.Title, report.Artist, report.Duration)) || !MaySend())
+        bool Same(Report r) => Reports.Same(r, report.Title, report.Artist, report.Duration);
+
+        // Waiting only while an earlier report of it is still there: the admin page dismisses them too, and a song reported
+        // again after a fix needs another look. This report is already in the file.
+        if ((_open.Values.Any(Same) && (await _reports.ReadAsync()).Count(Same) > 1) || !MaySend())
         {
             return;
         }
@@ -126,6 +134,7 @@ public sealed partial class DiscordBot
         var wait = TimeSpan.FromSeconds(5);
         while (!stop.IsCancellationRequested)
         {
+            var connected = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 // 4004: Discord refused the token. Trying again cannot help, and gets the address limited.
@@ -140,7 +149,10 @@ public sealed partial class DiscordBot
             catch (Exception ex) when (!stop.IsCancellationRequested)
             {
                 _logger.LogWarning("The Discord connection dropped: {Error}", ex.Message);
-                wait = TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, TimeSpan.FromMinutes(5).Ticks));
+                // Longer each time only while it keeps failing: a drop after a good connection starts over.
+                wait = connected.Elapsed > TimeSpan.FromMinutes(5)
+                    ? TimeSpan.FromSeconds(5)
+                    : TimeSpan.FromTicks(Math.Min(wait.Ticks * 2, TimeSpan.FromMinutes(5).Ticks));
             }
 
             await Task.Delay(wait, stop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
