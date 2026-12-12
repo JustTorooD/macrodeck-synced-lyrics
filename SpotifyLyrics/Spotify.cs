@@ -12,14 +12,15 @@ namespace SpotifyLyrics;
 /// A login to the user's own Spotify developer app, with PKCE so no client secret is needed.
 /// Only a refresh token is kept, in this plugin's storage, and it can only read what is playing.
 /// </summary>
-public sealed class SpotifyAccount(ILogger logger) : IDisposable
+/// <param name="handler">Answers in Spotify's place in a test.</param>
+public sealed class SpotifyAccount(ILogger logger, HttpMessageHandler? handler = null) : IDisposable
 {
     public const int CallbackPort = 43219;
     public static readonly string RedirectUri = $"http://127.0.0.1:{CallbackPort}/callback";
     private const string StorageKey = "spotify-login.json";
     private const string Scopes = "user-read-currently-playing user-read-playback-state";
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private readonly HttpClient _http = new(handler ?? new HttpClientHandler()) { Timeout = TimeSpan.FromSeconds(10) };
     private readonly SemaphoreSlim _tokenGate = new(1, 1);
     private readonly SemaphoreSlim _loginGate = new(1, 1);
     private IIntegrationStorage? _storage;
@@ -181,12 +182,14 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
                 return _accessToken;
             }
 
+            // Not stopped with the widget: Spotify may have replaced the refresh token already, and an answer dropped here
+            // would lose the login. The request has its own 10 s limit.
             var answer = await RequestTokenAsync(new()
             {
                 ["grant_type"] = "refresh_token",
                 ["refresh_token"] = login.RefreshToken,
                 ["client_id"] = login.ClientId,
-            }, token);
+            }, CancellationToken.None);
             // Disconnected, or logged in again, while Spotify answered: that answer belongs to a login that is gone,
             // and saving it would bring the old login back.
             if (_login != login)
@@ -197,13 +200,13 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
             if (answer is null)
             {
                 // Spotify no longer accepts this login, for example because access was removed in the account.
-                await DisconnectAsync(token);
+                await DisconnectAsync(CancellationToken.None);
                 return null;
             }
 
             if (answer.RefreshToken is { Length: > 0 } rotated && rotated != login.RefreshToken)
             {
-                await SaveAsync(login with { RefreshToken = rotated }, token);
+                await SaveAsync(login with { RefreshToken = rotated }, CancellationToken.None);
             }
 
             SetAccess(answer);
@@ -282,26 +285,25 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
             {
                 using var client = await listener.AcceptTcpClientAsync(token);
                 var target = "";
+                // Browsers open extra connections and may say nothing on them: each gets a moment, then the next one its turn.
+                using var moment = CancellationTokenSource.CreateLinkedTokenSource(token);
+                moment.CancelAfter(TimeSpan.FromSeconds(2));
                 try
                 {
                     await using var stream = client.GetStream();
                     using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
-                    var requestLine = await reader.ReadLineAsync(token) ?? "";
+                    var requestLine = await reader.ReadLineAsync(moment.Token) ?? "";
                     target = requestLine.Split(' ') is [_, var path, ..] ? path : "";
                     var body = target.StartsWith("/callback", StringComparison.Ordinal)
                         ? "<!doctype html><meta charset=utf-8><title>Synced Lyrics for Spotify</title><body style=\"font-family:sans-serif\"><p>Synced Lyrics for Spotify: you can close this tab and go back to Macro Deck.</p>"
                         : "";
                     var head = body.Length > 0 ? "200 OK" : "404 Not Found";
                     var bytes = Encoding.UTF8.GetBytes($"HTTP/1.1 {head}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
-                    await stream.WriteAsync(bytes, token);
+                    await stream.WriteAsync(bytes, moment.Token);
                 }
-                // Browsers open extra connections and drop them; one breaking must not end the wait for the real callback.
-                // A callback already read still counts when only the thank-you page could not be sent.
-                catch (IOException) when (!target.StartsWith("/callback", StringComparison.Ordinal))
-                {
-                    continue;
-                }
-                catch (IOException)
+                // One connection breaking or staying silent must not end the wait for the real callback, and a callback
+                // already read still counts when only the thank-you page could not be sent.
+                catch (Exception ex) when (ex is IOException || (ex is OperationCanceledException && !token.IsCancellationRequested))
                 {
                 }
 
@@ -346,7 +348,8 @@ public sealed class SpotifyAccount(ILogger logger) : IDisposable
 /// What plays on the user's Spotify account on any device, from Spotify's API. Spotify is asked at most once a
 /// second, every few seconds while nothing plays; in between, the position moves on with the clock.
 /// </summary>
-public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IPlaybackSource, IDisposable
+/// <param name="handler">Answers in Spotify's place in a test.</param>
+public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger, HttpMessageHandler? handler = null) : IPlaybackSource, IDisposable
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
 
@@ -356,7 +359,7 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
     // A failed answer or two keep the song: one slow or refused request must not blank the lyrics and load them again.
     private static readonly TimeSpan KeepThroughFailures = TimeSpan.FromSeconds(5);
 
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
+    private readonly HttpClient _http = new(handler ?? new HttpClientHandler()) { Timeout = TimeSpan.FromSeconds(10) };
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // The answer and when it came, swapped as one, since a poll writes them while a frame reads them.
@@ -431,7 +434,14 @@ public sealed class SpotifyPlayback(SpotifyAccount account, ILogger logger) : IP
                     account.ForgetAccessToken();
                     return;
                 case HttpStatusCode.TooManyRequests:
-                    _nextPoll = DateTimeOffset.Now + (response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(5));
+                    var wait = response.Headers.RetryAfter?.Delta ?? KeepThroughFailures;
+                    // It can be hours: the song on screen would move on long after Spotify plays another.
+                    if (wait > KeepThroughFailures)
+                    {
+                        Answer(null, "Spotify is limiting requests; waiting");
+                    }
+
+                    _nextPoll = DateTimeOffset.Now + wait;
                     return;
             }
 

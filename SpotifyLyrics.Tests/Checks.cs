@@ -464,19 +464,100 @@ public sealed class Checks
             engine.AddViewer();
             await Until(() => engine.Frame.Peek().Current.Main == "held line");
             engine.RemoveViewer();
+        }
 
-            static async Task Until(Func<bool> condition)
+        static async Task Until(Func<bool> condition, int limit = 5000)
+        {
+            for (var waited = 0; !condition(); waited += 20)
             {
-                for (var waited = 0; !condition(); waited += 20)
+                if (waited > limit)
                 {
-                    if (waited > 5000)
-                    {
-                        throw new InvalidOperationException("the engine did not get there in 5 s");
-                    }
-
-                    await Task.Delay(20);
+                    throw new InvalidOperationException($"it did not get there in {limit / 1000} s");
                 }
+
+                await Task.Delay(20);
             }
+        }
+
+        // Lyrics that failed to load are tried again although the widget was closed and opened in between.
+        {
+            var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            var playing = new Track("Retried", "Artist", "", TimeSpan.FromSeconds(100));
+            var storage = new MemoryStorage();
+            var sources = new LyricsSources(log) { Cache = new LyricsCache(storage) };
+            // Its HTTP clients gone, every source fails at once without reaching the network; saved lyrics still work.
+            sources.Dispose();
+            using var engine = new LyricsEngine(log, new FakePlayback(new Playback(playing, TimeSpan.FromSeconds(2), true)), sources, "auto", retry: TimeSpan.FromSeconds(1));
+            engine.AddViewer();
+            await Until(() => engine.Frame.Peek().Current.Main == "Lyrics unavailable");
+            engine.RemoveViewer();
+            await new LyricsCache(storage).WriteAsync(playing, "auto", Lyrics.Parse("[00:01.00]found line"), DateTimeOffset.Now, default);
+            engine.AddViewer();
+            await Until(() => engine.Frame.Peek().Current.Main == "found line");
+            engine.RemoveViewer();
+        }
+
+        // Two versions of a song under one name, told apart by their length, each get their own lyrics.
+        {
+            var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            var storage = new MemoryStorage();
+            var edit = new Track("Same", "Artist", "", TimeSpan.FromSeconds(100));
+            await new LyricsCache(storage).WriteAsync(edit, "auto", Lyrics.Parse("[00:01.00]short version"), DateTimeOffset.Now, default);
+            await new LyricsCache(storage).WriteAsync(edit with { Duration = TimeSpan.FromSeconds(200) }, "auto", Lyrics.Parse("[00:01.00]long version"), DateTimeOffset.Now, default);
+            using var sources = new LyricsSources(log) { Cache = new LyricsCache(storage) };
+            using var spicetify = new SpicetifyPlayback(log, port: 0);
+            using var engine = new LyricsEngine(log, spicetify, sources, "auto");
+            spicetify.Accept("""{"title":"Same","artist":"Artist","duration":100000,"position":2000,"playing":true}""");
+            engine.AddViewer();
+            await Until(() => engine.Frame.Peek().Current.Main == "short version");
+            spicetify.Accept("""{"title":"Same","artist":"Artist","duration":200000,"position":2000,"playing":true}""");
+            await Until(() => engine.Frame.Peek().Current.Main == "long version");
+            engine.RemoveViewer();
+        }
+
+        // Spotify's API, answered by a stand-in.
+        {
+            var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            var storage = new MemoryStorage();
+            const string login = "spotify-login.json";
+            await storage.WriteAsync(login, """{"clientId":"c","refreshToken":"old"}""", default);
+
+            // The widget closing while Spotify replaces the refresh token: the new one is still saved.
+            var renewal = new TaskCompletionSource();
+            var answer = new TaskCompletionSource();
+            using var account = new SpotifyAccount(log, new StandIn(async (_, token) =>
+            {
+                renewal.TrySetResult();
+                await answer.Task.WaitAsync(token);
+                return new(System.Net.HttpStatusCode.OK) { Content = new StringContent("""{"access_token":"a","refresh_token":"new","expires_in":3600}""") };
+            }));
+            await account.LoadAsync(storage, default);
+            using (var closing = new CancellationTokenSource())
+            {
+                var renewing = account.AccessTokenAsync(closing.Token);
+                await renewal.Task;
+                await closing.CancelAsync();
+                answer.SetResult();
+                await Task.WhenAny(renewing);
+            }
+
+            Eq((await storage.ReadAsync(login, null, default)).Content!.Contains("\"new\""), true);
+
+            // Told to wait for an hour: the song on screen goes, with the reason, instead of playing on.
+            var limited = false;
+            using var playback = new SpotifyPlayback(account, log, new StandIn((_, _) =>
+            {
+                var response = new HttpResponseMessage(limited ? System.Net.HttpStatusCode.TooManyRequests : System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"currently_playing_type":"track","progress_ms":1000,"is_playing":true,"item":{"id":"1","name":"T","artists":[{"name":"A"}],"album":{"name":"B"},"duration_ms":100000}}"""),
+                };
+                response.Headers.RetryAfter = limited ? new(TimeSpan.FromHours(1)) : null;
+                return Task.FromResult(response);
+            }));
+            await Until(() => playback.ReadAsync(default).Result is not null);
+            limited = true;
+            await Until(() => playback.ReadAsync(default).Result is null);
+            Eq(playback.Problem, "Spotify is limiting requests; waiting");
         }
 
         // What the widget sends must pass Macro Deck's own message checks: at most 32 levels deep, and each update well under
@@ -547,6 +628,40 @@ public sealed class Checks
         // current line half a step down.
         {
             var look = typeof(LyricsIntegration).GetNestedType("Look", System.Reflection.BindingFlags.NonPublic)!;
+            // At every setting the fields allow, a line a little too wide for one layout drops to at most 1.5 times
+            // smaller text, never to a size already tried, and never touches the lines around it, drawn at 75%, at any
+            // point of a slide: at font size 21, seven lines and 70% spacing it once dropped to half.
+            foreach (var lines in Enumerable.Range(3, 7))
+            {
+                foreach (var spacing in Enumerable.Range(10, 21).Select(s => s / 20.0))
+                {
+                    foreach (var font in Enumerable.Range(7, 15))
+                    {
+                        var at = $"{lines} lines, {spacing} spacing, font size {font}";
+                        var set = Activator.CreateInstance(look, [null, null, false, false, true, null, font / 14.0, "center", lines, spacing])!;
+                        var step = (double)look.GetProperty("Step")!.GetValue(set)!;
+                        var layouts = ((string Key, double Size, int Rows)[])look.GetProperty("Current")!.GetValue(set)!;
+                        Eq((at, layouts.Length), (at, 5));
+                        Eq((at, layouts.Select(l => l.Key).Distinct().Count()), (at, 5));
+                        // At most 1.65 times from a short line's size to a two-row line's; three lines keep their step for
+                        // the ad-lib, which is not zoomed down there.
+                        Eq((at, lines == 3 || layouts[0].Size / layouts.First(l => l.Rows == 2).Size <= 1.65), (at, true));
+                        foreach (var slide in new[] { 0, 0.25, 0.5, 0.75, 1 })
+                        {
+                            var around = (1 - (0.25 * (1 - slide))) * step / 2;
+                            Eq((at, layouts.All(l => ((1 - (0.25 * slide)) * l.Size * l.Rows * 1.2 / 2) + around <= step + 1e-9)), (at, true));
+                        }
+
+                        foreach (var (larger, smaller) in layouts.Zip(layouts.Skip(1)))
+                        {
+                            // 1.51: sizes are rounded to four decimals.
+                            Eq((at, smaller.Key, larger.Size / smaller.Size <= 1.51), (at, smaller.Key, true));
+                            Eq((at, smaller.Key, smaller.Size < larger.Size || smaller.Rows > larger.Rows), (at, smaller.Key, true));
+                        }
+                    }
+                }
+            }
+
             foreach (var lines in Enumerable.Range(3, 7))
             {
                 foreach (var spacing in new[] { 0.5, 0.75, 1, 1.5 })
@@ -717,6 +832,19 @@ public sealed class Checks
             }, CancellationToken.None);
             Eq(refused, "That is not the address Spotify sent the browser to. Copy the whole address from its address bar.");
             Eq(result, "Spotify's answer did not match this login. Try again.");
+
+            // A connection the browser opened and says nothing on must not hold up the real answer behind it.
+            using var silent = new System.Net.Sockets.TcpClient();
+            using var real = new System.Net.Sockets.TcpClient();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            result = await account.LoginAsync("client", async _ =>
+            {
+                await silent.ConnectAsync("127.0.0.1", SpotifyAccount.CallbackPort);
+                await real.ConnectAsync("127.0.0.1", SpotifyAccount.CallbackPort);
+                await real.GetStream().WriteAsync("GET /callback?code=x&state=not-this-login HTTP/1.1\r\n\r\n"u8.ToArray());
+                return true;
+            }, limit.Token);
+            Eq(result, "Spotify's answer did not match this login. Try again.");
         }
 
         // MPRIS on Linux: gdbus's GVariant text, quotes and '>' inside strings, several artists, and ads skipped.
@@ -724,6 +852,7 @@ public sealed class Checks
             var answer = """({'CanPlay': <true>, 'Metadata': <{'mpris:trackid': <'/com/spotify/track/1'>, 'mpris:length': <uint64 215000000>, 'xesam:album': <"It's > Album">, 'xesam:artist': <['One', "Two's"]>, 'xesam:title': <'Say \'hi\' "now"'>}>, 'PlaybackStatus': <'Playing'>, 'Position': <int64 12500000>, 'Volume': <1.0>},)""";
             Eq(MprisPlayback.Parse(answer), new Playback(new Track("Say 'hi' \"now\"", "One, Two's", "It's > Album", TimeSpan.FromSeconds(215)), TimeSpan.FromSeconds(12.5), true));
             Eq(MprisPlayback.Parse("({'Metadata': <{'mpris:trackid': <'/com/spotify/ad/9'>, 'xesam:title': <'Ad'>}>, 'PlaybackStatus': <'Playing'>},)"), null);
+            Eq(MprisPlayback.Parse(@"({'Metadata': <{'xesam:title': <'New \U0001fae8 \u00e9 \\U0001fae8'>}>, 'PlaybackStatus': <'Playing'>},)")!.Track.Title, "New \U0001fae8 \u00e9 \\U0001fae8");
             Eq(MprisPlayback.Parse("({'Metadata': <@a{sv} {}>, 'PlaybackStatus': <'Stopped'>},)"), null);
             Eq(MprisPlayback.Parse("({'Metadata': <{'xesam:title': <'T'>}>, 'PlaybackStatus': <'Paused'>, 'Position': <int64 0>},)")!.Playing, false);
         }
@@ -860,6 +989,12 @@ public class FakeVariables : System.Reflection.DispatchProxy
                 throw new NotSupportedException(method.Name);
         }
     }
+}
+
+// Answers HTTP requests in a service's place.
+sealed class StandIn(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> answer) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => answer(request, token);
 }
 
 // A song source that always plays the same song.

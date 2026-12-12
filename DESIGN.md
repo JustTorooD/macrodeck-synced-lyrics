@@ -92,6 +92,9 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
   the three-line size up to seven lines, and only a line wrapping onto more rows shrinks; ported from a contributor's
   build where long lines ran into each other at seven lines. Scaling every size by three over the count kept room for
   a two-row wrap at the large size on every line and made seven lines too small to read ("the fonts seem really small").
+  Where that cap makes both two-row sizes the same, the current line tries one row at a size between the one-row and
+  two-row ones instead, and its rows may fill 1.25 steps, since the lines around it are drawn at 75%: at seven lines and
+  70% spacing a line too wide for one row dropped to half the size of the line before it, which read as the zoom failing.
   Past three lines a line with an ad-lib is zoomed to 1/1.65, so a one-row line and its ad-lib row still fit. An even
   count shows the extra line above. Past five lines, the lines around the current one keep one layout of two rows:
   their text in three layouts would take a slide past Macro Deck's 64 KB update limit.

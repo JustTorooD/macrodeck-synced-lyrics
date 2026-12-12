@@ -650,16 +650,16 @@ public static partial class Lyrics
     [GeneratedRegex(@",|&|;|/|\s(feat\.?|ft\.?|with|x|and)\s", RegexOptions.IgnoreCase)]
     private static partial Regex ArtistSeparators();
 
+    /// <summary>The first source in <paramref name="order"/> with synced lyrics, or null when none has them.</summary>
+    public static LyricsCandidate? First(IReadOnlyList<LyricsCandidate> candidates, IEnumerable<string> order) =>
+        order.Select(source => candidates.FirstOrDefault(c => c.Source == source && c.Lines.Count > 0)).FirstOrDefault(c => c is not null);
+
     /// <summary>
     /// The candidate most other sources keep time with. Any one source can be timed for another edit of the song
     /// or stop early, as KuGou did 40 s before the end, so agreement decides. When no two keep time, the words decide:
     /// a version whose lines barely appear in any other, nor in <paramref name="reference"/> (the original song's
     /// lyrics, for a remix), is another song's lyrics uploaded under this title. Null when there is none.
     /// </summary>
-    /// <summary>The first source in <paramref name="order"/> with synced lyrics, or null when none has them.</summary>
-    public static LyricsCandidate? First(IReadOnlyList<LyricsCandidate> candidates, IEnumerable<string> order) =>
-        order.Select(source => candidates.FirstOrDefault(c => c.Source == source && c.Lines.Count > 0)).FirstOrDefault(c => c is not null);
-
     public static LyricsCandidate? Pick(IReadOnlyList<LyricsCandidate> candidates, IReadOnlyList<LyricLine>? reference = null)
     {
         var usable = candidates.Where(c => c.Lines.Count > 0).ToList();

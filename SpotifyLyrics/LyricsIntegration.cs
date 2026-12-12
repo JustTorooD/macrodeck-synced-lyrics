@@ -737,7 +737,27 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         // already fit, so there nothing changes up to the font size field's default.
         // Rounded down: every word's size travels in each update, and a long fraction would take it past the limit.
         public double Size(double size, int rows) =>
-            Math.Min(Math.Round(size * Scale, 4), Math.Floor(Step / (RowHeight * rows) * 10000) / 10000);
+            Fit(size, rows, Step);
+
+        private double Fit(double size, int rows, double height) =>
+            Math.Min(Math.Round(size * Scale, 4), Math.Floor(height / (RowHeight * rows) * 10000) / 10000);
+
+        // The lines around the current one are drawn at 75%, so past three lines a current line on more rows may be a
+        // quarter taller than its step before it touches them, also halfway through a slide.
+        private double CurrentSize(double size, int rows) => Fit(size, rows, Lines > 3 && rows > 1 ? Step * 1.25 : Step);
+
+        // The current line's layouts, largest first. Where the step caps both two-row sizes to the same one, the second
+        // would change nothing: one row halfway between the one-row and two-row sizes goes first instead, or a line a
+        // little too wide for the large size would drop to half of it.
+        public (string Key, double Size, int Rows)[] Current =>
+        [
+            ("l1", CurrentSize(0.11, 1), 1),
+            .. CurrentSize(0.085, 2) == CurrentSize(0.11, 2)
+                ? new[] { ("m1", Math.Round(Math.Sqrt(CurrentSize(0.11, 1) * CurrentSize(0.11, 2)), 4), 1), ("l2", CurrentSize(0.11, 2), 2) }
+                : [("l2", CurrentSize(0.11, 2), 2), ("m2", CurrentSize(0.085, 2), 2)],
+            ("m", CurrentSize(0.085, 3), 3),
+            ("s", CurrentSize(0.065, 4), 4),
+        ];
 
         // Past three lines a step has no room left for an ad-lib row, so a line with one is drawn smaller, enough for
         // a one-row line and its ad-lib row to fit; a line without one keeps its full size.
@@ -936,11 +956,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         // do, so they get three layouts and no rows. Past five lines, each slide would send their text
                         // three times past the update limit: they get one layout of two rows, cut after that.
                         Children = slot == 0
-                            ?
-                            [
-                                Text("l1", look.Size(0.11, 1), 1, 1), Text("l2", look.Size(0.11, 2), 2, 2),
-                                Text("m2", look.Size(0.085, 2), 2, 2), Text("m", look.Size(0.085, 3), 3, 3), Text("s", look.Size(0.065, 4), 4, 4),
-                            ]
+                            ? [.. look.Current.Select(l => Text(l.Key, l.Size, l.Rows, l.Rows))]
                             : look.Lines > 5
                                 ? [Text("l2", look.Size(0.11, 2), 2, 0)]
                                 : [Text("l1", look.Size(0.11, 2), 2, 0), Text("m", look.Size(0.085, 3), 3, 0), Text("s", look.Size(0.065, 4), 4, 0)],

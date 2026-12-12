@@ -141,7 +141,14 @@ public sealed partial class MprisPlayback(ILogger logger) : IPlaybackSource
             ? Math.Max(0, micros)
             : 0;
 
-    private static string Unescape(Match match) => Regex.Unescape(match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value);
+    // GVariant writes a character its GLib does not know, as a new emoji, as "\U0001fae8", which Regex.Unescape refuses.
+    private static string Unescape(Match match) => Regex.Unescape(LongEscape().Replace(
+        match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value,
+        m => m.Groups[1].Success ? char.ConvertFromUtf32(int.Parse(m.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture)) : m.Value));
+
+    // An escaped backslash is matched too, and kept, so the "U" after one is not taken for an escape.
+    [GeneratedRegex(@"\\\\|\\U([0-9a-fA-F]{8})")]
+    private static partial Regex LongEscape();
 
     // A value runs to its closing '>' outside quotes: strings may hold '>' themselves.
     [GeneratedRegex("""\G((?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[^'">])*)>""")]

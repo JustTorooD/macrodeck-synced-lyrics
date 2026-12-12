@@ -20,13 +20,13 @@ public static class Animations
 /// Follows one song source with one lyrics choice while at least one widget using them is shown, showing the lyrics
 /// <paramref name="delay"/> seconds later than the song's position (earlier when negative).
 /// </summary>
-public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null, bool romanize = false, string animation = Animations.Smooth) : IDisposable
+public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsSources lyrics, string lyricsChoice, double delay = 0, LyricsVariables? variables = null, bool romanize = false, string animation = Animations.Smooth, TimeSpan? retry = null) : IDisposable
 {
     // Macro Deck accepts 30 updates per second for one widget; Smooth stays just under it, Balanced at about 15.
     private readonly TimeSpan _tick = TimeSpan.FromMilliseconds(animation == Animations.Balanced ? 67 : 36);
     private readonly bool _light = animation == Animations.Light;
     private static readonly TimeSpan IdleTick = TimeSpan.FromMilliseconds(100);
-    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
+    private readonly TimeSpan _retryDelay = retry ?? TimeSpan.FromSeconds(30);
     private static readonly LyricsFrame NotPlaying = LyricsFrame.Message("") with { Logo = 1 };
 
     // A changed setting closes the widget's old session around when it opens the new one, in either order.
@@ -43,6 +43,9 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     private string? _song;
     private IReadOnlyList<LyricLine> _lines = [];
     private Track? _prefetched;
+
+    // Kept as well: a widget closed and opened again before the retry must still get it.
+    private DateTimeOffset _retryAt = DateTimeOffset.MaxValue;
 
     public UiState<LyricsFrame> Frame { get; } = new(NotPlaying);
 
@@ -135,6 +138,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
 
             _song = song;
             _lines = lines;
+            _retryAt = DateTimeOffset.MaxValue;
             Frame.Value = other.Frame.Peek();
         }
     }
@@ -169,7 +173,6 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
 
     private async Task FollowAsync(CancellationToken token)
     {
-        var retryAt = DateTimeOffset.MaxValue;
         var logo = Frame.Peek().Logo;
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
@@ -200,21 +203,23 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             }
 
             var track = playback.Track;
-            var key = $"{track.Artist}|{track.Title}";
-            if (key != _song || DateTimeOffset.Now >= retryAt)
+            // Windows and MPRIS can update the title before the duration; Spotify's API and the Spicetify extension give
+            // both at once, so there two versions of a song under one name count as two songs.
+            var settles = source is not (SpotifyPlayback or SpicetifyPlayback);
+            var key = settles ? $"{track.Artist}|{track.Title}" : FormattableString.Invariant($"{track.Artist}|{track.Title}|{Math.Round(track.Duration.TotalSeconds)}");
+            if (key != _song || DateTimeOffset.Now >= _retryAt)
             {
                 // Lines before song, for ContinueFrom.
                 _lines = [];
                 _song = key;
                 Playing = null;
-                retryAt = DateTimeOffset.MaxValue;
+                _retryAt = DateTimeOffset.MaxValue;
                 // Not "♪": that mark means an instrumental break, and loading must not look like one.
                 Show(LyricsFrame.Message("Loading lyrics"));
                 try
                 {
-                    // Windows and MPRIS can update the title before the duration, so read the song again once it has
-                    // settled. Spotify's API and the Spicetify extension give both at once.
-                    if (source is not (SpotifyPlayback or SpicetifyPlayback))
+                    // Read the song again once its duration has settled.
+                    if (settles)
                     {
                         await Task.Delay(800, token);
                         if (await source.ReadAsync(token) is { } settled && $"{settled.Track.Artist}|{settled.Track.Title}" == key)
@@ -246,7 +251,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                     {
                         logger.LogWarning(ex, "Could not load lyrics; trying again");
                         Show(LyricsFrame.Message("Lyrics unavailable"));
-                        retryAt = DateTimeOffset.Now + RetryDelay;
+                        _retryAt = DateTimeOffset.Now + _retryDelay;
                     }
                 }
                 // Stopped mid-load, as when the widget closes: the song is not loaded, so the next start loads it.
