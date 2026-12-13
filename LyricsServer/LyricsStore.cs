@@ -11,8 +11,10 @@ namespace LyricsServer;
 /// Lyrics for every user: a song fixed by hand in overrides.json first, then the lyrics saved when someone played it
 /// in the last 30 days, then the sources, asked once however many users play the song at the same moment.
 /// </summary>
+/// <param name="maxFetches">Songs looked up in a minute for all users together: past it the plugin asks the sources itself.</param>
+/// <param name="maxSaved">Songs kept; the oldest saved go first.</param>
 /// <param name="served">Told where each answer came from: "fix", "saved" or "fetched", for the admin page's counts.</param>
-public sealed class LyricsStore(string directory, Func<Track, string, CancellationToken, Task<(IReadOnlyList<LyricLine> Lines, bool Complete)>> fetchLyrics, ILogger logger, Action<string>? served = null)
+public sealed class LyricsStore(string directory, Func<Track, string, CancellationToken, Task<(IReadOnlyList<LyricLine> Lines, bool Complete)>> fetchLyrics, ILogger logger, Action<string>? served = null, int maxFetches = 120, int maxSaved = 50_000)
 {
     private static readonly TimeSpan MaxAge = TimeSpan.FromDays(30);
     private readonly string _cache = Directory.CreateDirectory(Path.Combine(directory, "cache")).FullName;
@@ -26,6 +28,7 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
     // served, since only the request names it.
     private HashSet<string>? _named;
     private readonly ConcurrentDictionary<string, Lazy<Task<(IReadOnlyList<LyricLine> Lines, bool Complete)>>> _fetching = new();
+    private readonly Queue<DateTimeOffset> _fetches = new();
     private FixFile? _fixes;
 
     /// <summary>The song's lines, and whether every source answered, so the plugin does not save them either when not.</summary>
@@ -56,6 +59,11 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
         {
             try
             {
+                if (!MayFetch())
+                {
+                    throw new HttpRequestException("Too many songs are being looked up.");
+                }
+
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
                 served?.Invoke("fetched");
                 var (lines, complete) = await fetchLyrics(track, choice, timeout.Token);
@@ -78,6 +86,27 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
             }
         }));
         return await fetch.Value.WaitAsync(token);
+    }
+
+    // However many addresses ask: one user can have more of them than a limit for each can hold back.
+    private bool MayFetch()
+    {
+        lock (_fetches)
+        {
+            var now = DateTimeOffset.UtcNow;
+            while (_fetches.Count > 0 && now - _fetches.Peek() > TimeSpan.FromMinutes(1))
+            {
+                _fetches.Dequeue();
+            }
+
+            if (_fetches.Count >= maxFetches)
+            {
+                return false;
+            }
+
+            _fetches.Enqueue(now);
+            return true;
+        }
     }
 
     /// <summary>Deletes a song's saved lyrics, so its next play asks the sources again.</summary>
@@ -165,40 +194,44 @@ public sealed class LyricsStore(string directory, Func<Track, string, Cancellati
         return (files.Length, files.Sum(f => f.Length));
     }
 
-    /// <summary>Deletes saved lyrics older than 30 days once a day, so the folder holds only songs still played.</summary>
+    /// <summary>Prunes every hour, so a flood of new songs cannot fill the disk between two rounds.</summary>
     public async Task PruneForeverAsync(CancellationToken token)
     {
         while (!token.IsCancellationRequested)
         {
-            var deleted = 0;
-            foreach (var file in new DirectoryInfo(_cache).EnumerateFiles("*.json"))
-            {
-                if (DateTime.UtcNow - file.LastWriteTimeUtc > MaxAge)
-                {
-                    file.Delete();
-                    deleted++;
-                }
-            }
-
-            // The index keeps only songs whose file is still there, once each.
             try
             {
-                lock (_indexGate)
-                {
-                    var kept = Indexed().ToList();
-                    File.WriteAllText(_index + ".tmp", string.Concat(kept.Select(s => JsonSerializer.Serialize(s, JsonSerializerOptions.Web) + "\n")));
-                    File.Move(_index + ".tmp", _index, overwrite: true);
-                    _named = [.. kept.Select(s => s.Key)];
-                }
+                Prune();
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                logger.LogWarning("The saved songs' index could not be tidied: {Error}", ex.Message);
+                logger.LogWarning("The saved songs could not be tidied: {Error}", ex.Message);
             }
 
-            logger.LogInformation("Pruned {Deleted} saved songs", deleted);
-            await Task.Delay(TimeSpan.FromDays(1), token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            await Task.Delay(TimeSpan.FromHours(1), token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
+    }
+
+    /// <summary>Deletes saved lyrics older than 30 days, and the oldest past the most kept.</summary>
+    public void Prune()
+    {
+        var files = new DirectoryInfo(_cache).GetFiles("*.json").OrderByDescending(f => f.LastWriteTimeUtc).ToList();
+        var old = files.Where((f, i) => i >= maxSaved || DateTime.UtcNow - f.LastWriteTimeUtc > MaxAge).ToList();
+        foreach (var file in old)
+        {
+            file.Delete();
+        }
+
+        // The index keeps only songs whose file is still there, once each.
+        lock (_indexGate)
+        {
+            var kept = Indexed().ToList();
+            File.WriteAllText(_index + ".tmp", string.Concat(kept.Select(s => JsonSerializer.Serialize(s, JsonSerializerOptions.Web) + "\n")));
+            File.Move(_index + ".tmp", _index, overwrite: true);
+            _named = [.. kept.Select(s => s.Key)];
+        }
+
+        logger.LogInformation("Pruned {Deleted} saved songs", old.Count);
     }
 
     /// <summary>The newest fix for the song, so a fix saved again for a length a second off replaces the old one.</summary>
@@ -277,7 +310,7 @@ public sealed record Fix(string Title, string Artist, double Duration, string Ly
 /// <summary>Changes to a fix's text on the admin page.</summary>
 public static partial class FixText
 {
-    [GeneratedRegex(@"([\[<])(\d+):(\d+(?:\.\d+)?)([\]>])")]
+    [GeneratedRegex(@"([\[<])([0-9]{1,4}):([0-9]{1,4}(?:\.[0-9]+)?)([\]>])")]
     private static partial Regex LrcStamp();
 
     [GeneratedRegex(@"\b(begin|end)=""([^""]+)""")]

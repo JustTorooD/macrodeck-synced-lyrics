@@ -283,6 +283,54 @@ public sealed class ServerTests
     }
 
     [Test]
+    public async Task One_ipv6_network_is_one_user()
+    {
+        await Post("fix", Fix("Network", "network words"));
+        Assert.That(await Limited(i => $"2001:db8:1:2::{i:x}"), Is.EqualTo(1));
+        Assert.That(await Limited(i => $"2001:db8:1:{i + 16:x}::1"), Is.Zero);
+        Assert.That(await Limited(i => $"192.0.2.{i}"), Is.Zero);
+
+        static async Task<int> Limited(Func<int, string> user)
+        {
+            var limited = 0;
+            for (var i = 0; i < 31; i++)
+            {
+                using var response = await Send(HttpMethod.Get, "/v1/lyrics?title=Network&artist=Artist&duration=100", user: user(i));
+                limited += response.StatusCode == HttpStatusCode.TooManyRequests ? 1 : 0;
+            }
+
+            return limited;
+        }
+    }
+
+    [Test]
+    public async Task Lookups_are_limited_for_all_users_and_the_oldest_saved_songs_go()
+    {
+        var folder = Directory.CreateTempSubdirectory("lyrics-limits-").FullName;
+        var asked = 0;
+        var store = new LyricsStore(folder, (_, _, _) =>
+        {
+            asked++;
+            return Task.FromResult((Lyrics.Parse("[00:01.00]words"), true));
+        }, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, maxFetches: 3, maxSaved: 2);
+        static Track Song(int i) => new("Song " + i, "Artist", "", TimeSpan.FromSeconds(100));
+        for (var i = 1; i <= 3; i++)
+        {
+            await store.GetAsync(Song(i), LyricsChoices.Auto, CancellationToken.None);
+            File.SetLastWriteTimeUtc(Path.Combine(folder, "cache", LyricsCache.KeyFor(Song(i), LyricsChoices.Auto) + ".json"), DateTime.UtcNow.AddMinutes(i - 10));
+        }
+
+        Assert.ThrowsAsync<HttpRequestException>(() => store.GetAsync(Song(4), LyricsChoices.Auto, CancellationToken.None));
+        // A saved song needs no lookup.
+        await store.GetAsync(Song(1), LyricsChoices.Auto, CancellationToken.None);
+        Assert.That(asked, Is.EqualTo(3));
+
+        store.Prune();
+        Assert.That(store.Search("").Select(s => s.Title), Is.EquivalentTo(new[] { "Song 2", "Song 3" }));
+        Directory.Delete(folder, recursive: true);
+    }
+
+    [Test]
     public async Task Bad_song_requests_are_refused()
     {
         foreach (var query in new[] { "", "title=a", "title=a&artist=", "title=a&artist=b&duration=-1", "title=a&artist=b&duration=7201", "title=" + new string('a', 301) + "&artist=b" })

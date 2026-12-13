@@ -28,7 +28,8 @@ SpotifyLyrics.Tests/
   Checks.cs               one NUnit test that runs every check, including the update size limit; it also compiles
                           LyricsServer/LyricsStore.cs to check what the server saves
 LyricsServer.Tests/       starts the real server on a free port and asks it over HTTP: the admin page's door, fixes,
-                          history, forgetting, limits, the bot's messages; it never reaches a lyrics source
+                          history, forgetting, limits for one user and for all, the bot's messages; it never reaches a
+                          lyrics source
 LyricsServer/             lyrics.solotoro.dev: the same comparison for every user, built from the plugin's own
                           Lyrics.cs, LyricsSources.cs, LyricsCache.cs and Romanization.cs; overrides.json in its data folder fixes a song,
                           reports.jsonl there lists songs users reported as wrong; Pinyin.cs adds Chinese readings from
@@ -90,7 +91,7 @@ README says.
   Raising `Lyrics.MaxWordsByWord` or `Lyrics.MaxAdLibWordsByWord`, the most lines shown, or the layouts of the lines
   around the current one means rerunning the size check in `Checks.cs` with the new worst case.
 - A change to the lines' sizes or layouts is looked at before a release: a short, a medium and a long line, at the
-  default settings and at 9 lines, 50% spacing and font size 21. `Checks.cs` checks how far the size drops between
+  default settings and at 9 lines, 85% spacing and font size 21. `Checks.cs` checks how far the size drops between
   layouts at every setting, not whether it looks right. Offer a test build to the user who asked for it.
 - A bug fix comes with a test that fails without it: put the bug back once to see it fail.
 - A custom priority order travels inside the lyrics choice (`priority:` and its sources), so the saved lyrics, the

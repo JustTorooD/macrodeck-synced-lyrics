@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Threading.RateLimiting;
 using LyricsServer;
 using SpotifyLyrics;
@@ -17,8 +19,14 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy("reports", http => RateLimitPartition.GetFixedWindowLimiter(
         User(http), _ => new FixedWindowRateLimiterOptions { PermitLimit = 10, Window = TimeSpan.FromHours(1) }));
 
-    static string User(HttpContext http) =>
-        http.Request.Headers["CF-Connecting-IP"].FirstOrDefault() ?? http.Connection.RemoteIpAddress?.ToString() ?? "";
+    static string User(HttpContext http)
+    {
+        var user = http.Request.Headers["CF-Connecting-IP"].FirstOrDefault() ?? http.Connection.RemoteIpAddress?.ToString() ?? "";
+        // A home gets a whole IPv6 network, the first 64 bits: each of its countless addresses is the same user.
+        return IPAddress.TryParse(user, out var address) && address is { AddressFamily: AddressFamily.InterNetworkV6, IsIPv4MappedToIPv6: false }
+            ? Convert.ToHexString(address.GetAddressBytes(), 0, 8)
+            : user;
+    }
 });
 
 var app = builder.Build();
