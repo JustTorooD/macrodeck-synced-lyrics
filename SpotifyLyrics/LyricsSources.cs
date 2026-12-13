@@ -171,14 +171,15 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
 
     /// <summary>
     /// Lyrics from the chosen source, or the version most sources agree on. Empty when no source has synced lyrics;
-    /// throws when every source failed to answer, so the caller can try again later.
+    /// throws when every source failed to answer, so the caller can try again later. Not complete when a source did not
+    /// answer, so an empty answer may not be the last word.
     /// </summary>
-    public async Task<IReadOnlyList<LyricLine>> FetchAsync(Track track, string choice, CancellationToken token)
+    public async Task<(IReadOnlyList<LyricLine> Lines, bool Complete)> FetchAsync(Track track, string choice, CancellationToken token)
     {
         var cache = Cache;
         if (cache is not null && await TryCacheAsync(() => cache.ReadAsync(track, choice, DateTimeOffset.Now, token)) is { Count: > 0 } saved)
         {
-            return saved;
+            return (saved, true);
         }
 
         var (lines, complete) = await FetchFromServerAsync(track, choice, token) ?? await FetchFromSourcesAsync(track, choice, token);
@@ -192,7 +193,7 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
             });
         }
 
-        return lines;
+        return (lines, complete);
     }
 
     // A storage problem must never cost the lyrics: it is logged and the sources are used instead.
@@ -223,16 +224,17 @@ public sealed partial class LyricsSources(ILogger logger) : IDisposable
         try
         {
             using var response = await _server.GetAsync(ServerUri(Server, "v1/lyrics", track, choice), token);
+            var complete = response.Headers.CacheControl?.NoStore != true;
             if (response.StatusCode == HttpStatusCode.NotFound)
             {
-                return ([], true);
+                return ([], complete);
             }
 
             response.EnsureSuccessStatusCode();
             return JsonSerializer.Deserialize<List<LyricLine>>(await response.Content.ReadAsStringAsync(token), JsonSerializerOptions.Web) is { } lines
                 && lines.All(l => l?.Text is { Main: not null, AdLib: not null, Reading: not null } text
                     && text.Words?.All(w => w?.Text is { Length: > 0 }) != false && text.AdLibWords?.All(w => w?.Text is { Length: > 0 }) != false)
-                    ? ([.. lines.OrderBy(l => l.Time)], response.Headers.CacheControl?.NoStore != true)
+                    ? ([.. lines.OrderBy(l => l.Time)], complete)
                     : null;
         }
         // Any failure: the server is a shortcut, and the sources still answer without it.

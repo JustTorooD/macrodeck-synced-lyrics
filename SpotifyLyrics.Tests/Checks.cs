@@ -20,6 +20,13 @@ public sealed class Checks
         Eq(Lyrics.Split(""), new LyricText(Lyrics.Instrumental, ""));
         Eq(Lyrics.Split("..."), new LyricText("...", ""));
 
+        // One upload with a time no number holds, or in other digits, does not cost the song its other uploads.
+        foreach (var bad in new[] { "[99999999999:00.00]x", "[00:01.00]<99999999999:00.00>x", "[\u0660\u0661:\u0662\u0663.00]x" })
+        {
+            const string good = "[00:10.00]one\n[00:20.00]two\n[00:30.00]three";
+            Eq(Lyrics.Best([new("Song", "Artist", 100, bad), new("Song", "Artist", 100, good)], "Song", "Artist", 100)?.Synced, good);
+        }
+
         // LRC parsing and the frame shown at a position.
         var l = Lyrics.Parse("[ar:X]\n[00:10.50]one (hey)\r\n[00:20.00][01:05.25]two\n[00:30.00]\nplain");
         Eq(l.Count, 4);
@@ -497,6 +504,57 @@ public sealed class Checks
             engine.RemoveViewer();
         }
 
+        // No lyrics while a source did not answer, as the server says with "no-store": looked up once more, not forever.
+        // A full answer without lyrics is not.
+        foreach (var (control, lookups) in new[] { ("no-store", 2), ("no-cache", 1) })
+        {
+            var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            using var server = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            server.Start();
+            var requests = 0;
+            _ = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    using var client = await server.AcceptTcpClientAsync();
+                    var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, leaveOpen: true);
+                    while (await reader.ReadLineAsync() is { Length: > 0 })
+                    {
+                    }
+
+                    requests++;
+                    await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes($"HTTP/1.1 404 Not Found\r\nCache-Control: {control}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+                }
+            });
+            using var sources = new LyricsSources(log) { Server = new Uri($"http://{server.LocalEndpoint}/") };
+            using var engine = new LyricsEngine(log, new FakePlayback(new Playback(new Track("Missing", "Artist", "", TimeSpan.FromSeconds(100)), TimeSpan.FromSeconds(2), true)), sources, "auto", retry: TimeSpan.FromMilliseconds(300));
+            engine.AddViewer();
+            await Until(() => requests == lookups && engine.Frame.Peek().Current.Main == "No synced lyrics");
+            // Each lookup waits 0.8 s for the song's length to settle: time for one more than allowed.
+            await Task.Delay(2000);
+            engine.RemoveViewer();
+            Eq((control, requests), (control, lookups));
+        }
+
+        // Paused in the middle of a word-timed line, nothing moves, so the widget slows down; playing, it does not.
+        foreach (var isPlaying in new[] { true, false })
+        {
+            var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            var storage = new MemoryStorage();
+            var playing = new Track("Paused", "Artist", "", TimeSpan.FromSeconds(100));
+            await new LyricsCache(storage).WriteAsync(playing, "auto", Lyrics.Parse("[00:01.00]<00:01.00>one <00:05.00>two <00:30.00>"), DateTimeOffset.Now, default);
+            using var sources = new LyricsSources(log) { Cache = new LyricsCache(storage) };
+            var source = new CountingPlayback(new Playback(playing, TimeSpan.FromSeconds(3), isPlaying));
+            using var engine = new LyricsEngine(log, source, sources, "auto");
+            engine.AddViewer();
+            await Until(() => engine.Frame.Peek() is { Current.Main: "one two" } shown && shown.Logo == (isPlaying ? 0 : 1));
+            var before = source.Reads;
+            await Task.Delay(1000);
+            engine.RemoveViewer();
+            Eq((isPlaying, source.Reads - before > 14), (isPlaying, isPlaying));
+        }
+
         // Two versions of a song under one name, told apart by their length, each get their own lyrics.
         {
             var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
@@ -623,68 +681,69 @@ public sealed class Checks
             }
         }
 
-        // However many lines and whatever the spacing, every layout's rows fit in one step, a short line keeps its full
-        // size, three lines keep their sizes, and the outermost lines stay inside the tile; an even count puts the
-        // current line half a step down.
+        // At every setting the fields allow: no line touches the next at any point of a slide, a line a little too wide for
+        // one layout drops to at most 1.55 times smaller text and never to a size already tried, and all lines stay in the tile.
         {
-            var look = typeof(LyricsIntegration).GetNestedType("Look", System.Reflection.BindingFlags.NonPublic)!;
-            // At every setting the fields allow, a line a little too wide for one layout drops to at most 1.5 times
-            // smaller text, never to a size already tried, and never touches the lines around it, drawn at 75%, at any
-            // point of a slide: at font size 21, seven lines and 70% spacing it once dropped to half.
+            var type = typeof(LyricsIntegration).GetNestedType("Look", System.Reflection.BindingFlags.NonPublic)!;
+            object Look(int lines, double spacing, int font) => Activator.CreateInstance(type, [null, null, false, false, true, null, font / 14.0, "center", lines, spacing])!;
+            (string Key, double Size, int Rows)[] Layouts(object look, string name) => ((string, double, int)[])type.GetProperty(name)!.GetValue(look)!;
+            double Get(object look, string name) => Convert.ToDouble(type.GetProperty(name)!.GetValue(look));
+            double Call(object look, string name, params object[] with) => (double)type.GetMethod(name)!.Invoke(look, with)!;
+
             foreach (var lines in Enumerable.Range(3, 7))
             {
-                foreach (var spacing in Enumerable.Range(10, 21).Select(s => s / 20.0))
+                foreach (var spacing in Enumerable.Range(17, 14).Select(s => s / 20.0))
                 {
                     foreach (var font in Enumerable.Range(7, 15))
                     {
                         var at = $"{lines} lines, {spacing} spacing, font size {font}";
-                        var set = Activator.CreateInstance(look, [null, null, false, false, true, null, font / 14.0, "center", lines, spacing])!;
-                        var step = (double)look.GetProperty("Step")!.GetValue(set)!;
-                        var layouts = ((string Key, double Size, int Rows)[])look.GetProperty("Current")!.GetValue(set)!;
-                        Eq((at, layouts.Length), (at, 5));
-                        Eq((at, layouts.Select(l => l.Key).Distinct().Count()), (at, 5));
-                        // At most 1.65 times from a short line's size to a two-row line's; three lines keep their step for
-                        // the ad-lib, which is not zoomed down there.
-                        Eq((at, lines == 3 || layouts[0].Size / layouts.First(l => l.Rows == 2).Size <= 1.65), (at, true));
+                        var look = Look(lines, spacing, font);
+                        var (current, around) = (Layouts(look, "Current"), Layouts(look, "Around"));
+                        var position = (double offset) => Call(look, "Position", offset);
+                        // Rows are 1.2 times their size apart, and the letters of the last one need no more than their size.
+                        double Tall(double size, double rows) => size * ((1.2 * rows) - 0.2);
+                        double Half(int slot, double slide) =>
+                            (slot == 0 ? current : around).Max(l => Tall(l.Size, l.Rows)) / 2 * Call(look, "Zoom", slot, Math.Abs(slot + slide));
+                        var (above, below) = ((int)Get(look, "Above"), (int)Get(look, "Below"));
                         foreach (var slide in new[] { 0, 0.25, 0.5, 0.75, 1 })
                         {
-                            var around = (1 - (0.25 * (1 - slide))) * step / 2;
-                            Eq((at, layouts.All(l => ((1 - (0.25 * slide)) * l.Size * l.Rows * 1.2 / 2) + around <= step + 1e-9)), (at, true));
+                            for (var slot = -above - 1; slot < below; slot++)
+                            {
+                                Eq((at, slot, slide, position(slot + 1 + slide) - position(slot + slide) >= Half(slot, slide) + Half(slot + 1, slide) - 1e-9), (at, slot, slide, true));
+                            }
                         }
 
-                        foreach (var (larger, smaller) in layouts.Zip(layouts.Skip(1)))
+                        var line = position(2) - position(1);
+                        // A line with an ad-lib still fits with the ad-lib's row past three lines.
+                        var zoom = Call(look, "AdLibZoom", new LyricText("a", "b"), 0);
+                        Eq((at, lines == 3 || current.Max(l => Tall(l.Size, l.Rows + 0.65)) * zoom <= (2 * position(1)) - line + 1e-9), (at, true));
+                        var middle = Get(look, "Middle");
+                        Eq((at, spacing > 1 || (position(above) - middle + (line / 2) <= 0.5 && position(below) + middle + (line / 2) <= 0.5)), (at, true));
+
+                        Eq((at, current.Length, current.Select(l => l.Key).Distinct().Count()), (at, 5, 5));
+                        foreach (var (larger, smaller) in current.Zip(current.Skip(1)))
                         {
-                            // 1.51: sizes are rounded to four decimals.
-                            Eq((at, smaller.Key, larger.Size / smaller.Size <= 1.51), (at, smaller.Key, true));
+                            // 1.55: three rows at the closest spacing need 3.4 times their size, two rows 2.2 times.
+                            Eq((at, smaller.Key, larger.Size / smaller.Size <= 1.55), (at, smaller.Key, true));
                             Eq((at, smaller.Key, smaller.Size < larger.Size || smaller.Rows > larger.Rows), (at, smaller.Key, true));
                         }
                     }
                 }
-            }
 
-            foreach (var lines in Enumerable.Range(3, 7))
-            {
-                foreach (var spacing in new[] { 0.5, 0.75, 1, 1.5 })
+                // A short line keeps the three-line size with any count, and closer lines shrink wrapped ones by a ninth at most.
+                Eq((lines, Layouts(Look(lines, 1, 14), "Current")[0].Size), (lines, 0.11));
+                foreach (var name in new[] { "Current", "Around" })
                 {
-                    var shown = Activator.CreateInstance(look, [null, null, false, false, true, null, 1.0, "center", lines, spacing])!;
-                    double Get(string name) => Convert.ToDouble(look.GetProperty(name)!.GetValue(shown));
-                    double Size(double size, int rows) => (double)look.GetMethod("Size")!.Invoke(shown, [size, rows])!;
-                    var step = Get("Step");
-                    foreach (var (size, rows) in new[] { (0.11, 1), (0.11, 2), (0.085, 2), (0.085, 3), (0.065, 4) })
-                    {
-                        Eq(Size(size, rows) * rows * 1.2 <= step + 1e-9, true);
-                        // A line with an ad-lib, zoomed down past three lines, still fits with the ad-lib's row.
-                        var zoom = (double)look.GetMethod("AdLibZoom")!.Invoke(shown, [new LyricText("a", "b")])!;
-                        Eq(lines == 3 || Size(size, rows) * zoom * (rows + 0.65) * 1.2 <= step + 1e-9, true);
-                        Eq(lines > 3 || spacing < 1 || Size(size, rows) == size, true);
-                    }
-
-                    // Up to seven lines a short line keeps the three-line size.
-                    Eq(lines > 7 || spacing < 1 || Size(0.11, 1) == 0.11, true);
-                    var outer = Math.Max(Get("Above") - (lines % 2 == 0 ? 0.5 : 0), Get("Below") + (lines % 2 == 0 ? 0.5 : 0));
-                    Eq(spacing > 1 || (outer * step) + (step / 2) <= 0.5, true);
+                    Eq((lines, name, Layouts(Look(lines, 0.85, 21), name).Zip(Layouts(Look(lines, 1, 21), name)).All(p => p.First.Size >= p.Second.Size * 0.88)), (lines, name, true));
                 }
             }
+
+            // The font size field works with many lines too: at seven lines, 21 once drew the same text as 14.
+            Eq(Layouts(Look(7, 0.85, 21), "Current")[0].Size >= 0.16, true);
+            Eq(Layouts(Look(7, 0.85, 21), "Around")[0].Size * 0.75 >= 0.06, true);
+            // A widget saved with closer lines than the field allows now is shown at its lowest.
+            var read = typeof(LyricsIntegration).GetMethod("ReadLineSpacing", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+            Eq(read.Invoke(null, [System.Text.Json.JsonDocument.Parse("""{"lineSpacingPercent":70}""").RootElement]), 0.85);
         }
 
         // Words grow in full while the row's spare holds their growth, and less, by one share, past it,
@@ -857,6 +916,23 @@ public sealed class Checks
             Eq(MprisPlayback.Parse("({'Metadata': <{'xesam:title': <'T'>}>, 'PlaybackStatus': <'Paused'>, 'Position': <int64 0>},)")!.Playing, false);
         }
 
+        // Spotify's Linux app often reports position 0 all the time: the position is counted on from the answer before.
+        {
+            Playback At(string title, double seconds, bool playing = true) => new(new Track(title, "Artist", "", TimeSpan.FromSeconds(100)), TimeSpan.FromSeconds(seconds), playing);
+            double Placed(Playback now, Playback? before, double since) => MprisPlayback.Placed(now, before, TimeSpan.FromSeconds(since)).Position.TotalSeconds;
+            Eq(Placed(At("a", 0), At("a", 10), 1), 11.0);
+            Eq(Placed(At("a", 0, playing: false), At("a", 10, playing: false), 1), 10.0);
+            // On repeat it starts again after its end.
+            Eq(Placed(At("a", 0), At("a", 99.5), 1), 0.5);
+            // A new song started somewhere since the last answer; after a long gap, or from a pause, that says nothing.
+            Eq(Placed(At("b", 0), At("a", 50), 0.25), 0.125);
+            Eq(Placed(At("b", 0), At("a", 50), 30), 0.0);
+            Eq(Placed(At("b", 0), At("a", 50, playing: false), 0.25), 0.0);
+            Eq(Placed(At("b", 0), null, 1), 0.0);
+            // A real position is taken as it is.
+            Eq(Placed(At("a", 42), At("a", 10), 1), 42.0);
+        }
+
         // Spicetify: the extension's reports, who may connect, and a song cleared when Spotify goes.
         {
             using var spicetify = new SpicetifyPlayback(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, 43299);
@@ -998,6 +1074,21 @@ sealed class StandIn(Func<HttpRequestMessage, CancellationToken, Task<HttpRespon
 }
 
 // A song source that always plays the same song.
+sealed class CountingPlayback(Playback playback) : IPlaybackSource
+{
+    public int Reads { get; private set; }
+
+    public string? Problem => null;
+
+    public Track? Next => null;
+
+    public Task<Playback?> ReadAsync(CancellationToken token)
+    {
+        Reads++;
+        return Task.FromResult<Playback?>(playback);
+    }
+}
+
 sealed class FakePlayback(Playback playback) : IPlaybackSource
 {
     public string? Problem => null;

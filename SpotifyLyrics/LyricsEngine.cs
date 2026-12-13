@@ -47,6 +47,10 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     // Kept as well: a widget closed and opened again before the retry must still get it.
     private DateTimeOffset _retryAt = DateTimeOffset.MaxValue;
 
+    // The last song looked up again because a source did not answer: once each, or a source down for days would have
+    // every widget ask every 30 s.
+    private string? _askedAgain;
+
     public UiState<LyricsFrame> Frame { get; } = new(NotPlaying);
 
     public void AddViewer()
@@ -237,12 +241,17 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                     Playing = track;
                     try
                     {
-                        var fetched = await lyrics.FetchAsync(track, lyricsChoice, token);
+                        var (fetched, complete) = await lyrics.FetchAsync(track, lyricsChoice, token);
                         var withBreaks = Lyrics.WithBreaks(fetched);
                         _lines = romanize ? Romanization.Romanized(withBreaks) : withBreaks;
                         if (_lines.Count == 0)
                         {
                             Show(LyricsFrame.Message("No synced lyrics"));
+                            if (!complete && _askedAgain != key)
+                            {
+                                _askedAgain = key;
+                                _retryAt = DateTimeOffset.Now + _retryDelay;
+                            }
                         }
                     }
                     // Any failure, not only network ones: the song is already marked as loaded, so an error let through
@@ -277,7 +286,7 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             }
 
             // A line being sung word by word keeps its words growing and settling at the full frame rate.
-            var moving = Frame.Peek().Progress < 1 || Frame.Peek().Clock >= 0 || logo != (playback.Playing ? 0 : 1);
+            var moving = (playback.Playing && (Frame.Peek().Progress < 1 || Frame.Peek().Clock >= 0)) || logo != (playback.Playing ? 0 : 1);
             await Task.Delay(moving ? NextFrame() : IdleTick, token);
         }
     }

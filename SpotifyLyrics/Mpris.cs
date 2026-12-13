@@ -12,6 +12,9 @@ namespace SpotifyLyrics;
 public sealed partial class MprisPlayback(ILogger logger) : IPlaybackSource
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(1);
+
+    // While Spotify reports position 0 all the time, the song's start is only known from when it was first seen.
+    private static readonly TimeSpan BlindPollInterval = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan CallLimit = TimeSpan.FromSeconds(2);
 
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -80,14 +83,12 @@ public sealed partial class MprisPlayback(ILogger logger) : IPlaybackSource
             var playback = gdbus.ExitCode == 0 ? Parse(await output) : null;
             Problem = null;
             var previous = _seen;
-            // Spotify's Linux app often reports position 0: keep counting from the last answer for the same song.
-            if (playback is { Position.Ticks: 0 } && previous.Playback is { } before && before.Track == playback.Track)
+            if (playback is { Playing: true, Position.Ticks: 0 })
             {
-                var moved = before.Playing ? now - previous.At : TimeSpan.Zero;
-                playback = playback with { Position = before.Position + moved };
+                _nextPoll = now + BlindPollInterval;
             }
 
-            _seen = new Seen(playback, now);
+            _seen = new Seen(playback is null ? null : Placed(playback, previous.Playback, now - previous.At), now);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -99,6 +100,29 @@ public sealed partial class MprisPlayback(ILogger logger) : IPlaybackSource
 
             (_seen, Problem) = (new Seen(null, DateTimeOffset.Now), "Can't run gdbus to read Spotify");
         }
+    }
+
+    /// <summary>
+    /// The answer with a position to go by: Spotify's Linux app often reports 0 all the time, so then it is counted on
+    /// from <paramref name="before"/>, the answer <paramref name="since"/> ago.
+    /// </summary>
+    public static Playback Placed(Playback now, Playback? before, TimeSpan since)
+    {
+        if (now.Position > TimeSpan.Zero || before is null)
+        {
+            return now;
+        }
+
+        if (before.Track != now.Track)
+        {
+            // It started somewhere between the two answers: the middle is at most half of that off.
+            return now.Playing && before.Playing && since < PollInterval * 2 ? now with { Position = since / 2 } : now;
+        }
+
+        var position = before.Position + (before.Playing ? since : TimeSpan.Zero);
+        // Past its end the same song is on repeat.
+        var length = now.Track.Duration;
+        return now with { Position = length > TimeSpan.Zero ? TimeSpan.FromTicks(position.Ticks % length.Ticks) : position };
     }
 
     /// <summary>

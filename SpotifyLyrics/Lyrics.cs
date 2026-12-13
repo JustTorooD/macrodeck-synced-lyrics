@@ -89,7 +89,8 @@ public static partial class Lyrics
     // Ad-libs under a line are short, and a line with both at full length would pass Macro Deck's 64 KB update limit.
     public const int MaxAdLibWordsByWord = 8;
 
-    [GeneratedRegex(@"\[(\d+):(\d+(?:\.\d+)?)\]")]
+    // Four digits and only 0 to 9: one upload with a time no number holds must not cost the song its other uploads.
+    [GeneratedRegex(@"\[([0-9]{1,4}):([0-9]{1,4}(?:\.[0-9]+)?)\]")]
     private static partial Regex Stamp();
 
     [GeneratedRegex(@"\(([^()]+)\)")]
@@ -412,7 +413,7 @@ public static partial class Lyrics
             : FromLines([(l.Time, l.Text, l.Pieces)])[0])];
     }
 
-    [GeneratedRegex(@"<(\d+):(\d+(?:\.\d+)?)>")]
+    [GeneratedRegex(@"<([0-9]{1,4}):([0-9]{1,4}(?:\.[0-9]+)?)>")]
     private static partial Regex WordStamp();
 
     private static double Clock(Match stamp) =>
