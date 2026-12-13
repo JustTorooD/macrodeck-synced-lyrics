@@ -530,8 +530,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     {
                         Key = LineSpacingKey,
                         Label = "Line spacing (%)",
-                        Description = "100 fills the widget. Lower brings the lines closer, with smaller text so they never overlap; higher spreads them apart.",
-                        Min = UiValue.Of(50.0),
+                        Description = "100 fills the widget. Lower brings the lines closer and only makes wrapped lines a little smaller; higher spreads them apart.",
+                        Min = UiValue.Of(MinSpacing),
                         Max = UiValue.Of(150.0),
                         Step = UiValue.Of(5.0),
                         ShowSlider = UiValue.Of(true),
@@ -709,10 +709,13 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             ? (int)Math.Clamp(Math.Round(value.GetDouble()), MinLines, MaxLines)
             : MinLines;
 
+    // Percent; lower, the lines would touch. Widgets saved with less are shown at this.
+    private const double MinSpacing = 85;
+
     // The spacing as a share of the one that fills the tile, in the field's 5% steps.
     private static double ReadLineSpacing(JsonElement data) =>
         data.ValueKind == JsonValueKind.Object && data.TryGetProperty(LineSpacingKey, out var value) && value.ValueKind == JsonValueKind.Number
-            ? Math.Round(Math.Clamp(value.GetDouble(), 50, 150) / 5) / 20
+            ? Math.Round(Math.Clamp(value.GetDouble(), MinSpacing, 150) / 5) / 20
             : 1;
 
     private static string? ReadString(JsonElement data, string key) =>
@@ -729,39 +732,84 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private sealed record Look(string? Primary, string? Secondary, bool Shadow, bool Still, bool ByWord, string? Font,
         double Scale = 1, string Align = UiComponentAlignments.Center, int Lines = 3, double Spacing = 1)
     {
-        // The step that fills the tile, 0.32 for three lines, times the spacing field.
-        public double Step => LineStep * 3 / Lines * Spacing;
+        // Past three lines the current line gets twice the height of the others, so it can be large, or wrap, without
+        // touching them. All the heights together fill 0.96 of the tile.
+        private double Big => Lines > 3 ? 2 : 1;
 
-        // Each layout's size, kept small enough that its rows fit in one step, a row taking 1.2 times its size: a short
-        // line keeps the full size with any count, and only a line wrapping onto more rows shrinks. Three lines' sizes
-        // already fit, so there nothing changes up to the font size field's default.
+        // The height of one line around the current one at 100% spacing.
+        private double Unit => LineStep * 3 / (Lines - 1 + Big);
+
+        /// <summary>How far from the current line's place a line this many slots away sits, also halfway through a slide.</summary>
+        public double Position(double offset)
+        {
+            var away = Math.Abs(offset);
+            return Math.Sign(offset) * Unit * Spacing * ((Math.Min(1, away) * (Big + 1) / 2) + Math.Max(0, away - 1));
+        }
+
+        /// <summary>Where the current line sits below the tile's middle: an even count has one more line above it.</summary>
+        public double Middle => Lines % 2 == 0 ? Unit * Spacing / 2 : 0;
+
+        // Neighbours at 75% size. The current line's text grows from the size the others have, which is half its own past
+        // three lines, so it never reaches into them while it slides in.
+        public double Zoom(int slot, double away) => 1 - ((slot == 0 && Lines > 3 ? 0.5 : 0.25) * Math.Min(1, away));
+
+        // The largest text whose rows fit in this many lines' height. Closer lines first use up the room above and below
+        // the letters, a fifth of a row in all; the rows inside a wrapped line keep theirs, so only wrapped lines shrink.
+        private double Largest(double rows, double height) =>
+            Unit * height * Math.Min(Math.Max(1, Spacing) / (RowHeight * rows), Spacing / ((RowHeight * rows) - (RowHeight - 1)));
+
         // Rounded down: every word's size travels in each update, and a long fraction would take it past the limit.
-        public double Size(double size, int rows) =>
-            Fit(size, rows, Step);
-
         private double Fit(double size, int rows, double height) =>
-            Math.Min(Math.Round(size * Scale, 4), Math.Floor(height / (RowHeight * rows) * 10000) / 10000);
+            Math.Min(Math.Round(size * Scale, 4), Math.Floor(Largest(rows, height) * 10000) / 10000);
 
-        // The lines around the current one are drawn at 75%, so past three lines a current line on more rows may be a
-        // quarter taller than its step before it touches them, also halfway through a slide.
-        private double CurrentSize(double size, int rows) => Fit(size, rows, Lines > 3 && rows > 1 ? Step * 1.25 : Step);
+        // One row is at most this much larger than two, or a line a little too wide for one row would look shrunk.
+        private static double OneRow(double size, double twoRows, double ratio) => Math.Min(size, Math.Floor(twoRows * ratio * 10000) / 10000);
 
-        // The current line's layouts, largest first. Where the step caps both two-row sizes to the same one, the second
+        // The current line's layouts, largest first. Where the height caps both two-row sizes to the same one, the second
         // would change nothing: one row halfway between the one-row and two-row sizes goes first instead, or a line a
         // little too wide for the large size would drop to half of it.
-        public (string Key, double Size, int Rows)[] Current =>
-        [
-            ("l1", CurrentSize(0.11, 1), 1),
-            .. CurrentSize(0.085, 2) == CurrentSize(0.11, 2)
-                ? new[] { ("m1", Math.Round(Math.Sqrt(CurrentSize(0.11, 1) * CurrentSize(0.11, 2)), 4), 1), ("l2", CurrentSize(0.11, 2), 2) }
-                : [("l2", CurrentSize(0.11, 2), 2), ("m2", CurrentSize(0.085, 2), 2)],
-            ("m", CurrentSize(0.085, 3), 3),
-            ("s", CurrentSize(0.065, 4), 4),
-        ];
+        public (string Key, double Size, int Rows)[] Current
+        {
+            get
+            {
+                var two = Fit(0.11, 2, Big);
+                var one = Lines > 3 ? OneRow(Fit(0.11, 1, Big), two, 1.8) : Fit(0.11, 1, Big);
+                return
+                [
+                    ("l1", one, 1),
+                    .. Fit(0.085, 2, Big) == two
+                        ? new[] { ("m1", Math.Round(Math.Sqrt(one * two), 4), 1), ("l2", two, 2) }
+                        : [("l2", two, 2), ("m2", Fit(0.085, 2, Big), 2)],
+                    ("m", Fit(0.085, 3, Big), 3),
+                    ("s", Fit(0.065, 4, Big), 4),
+                ];
+            }
+        }
 
-        // Past three lines a step has no room left for an ad-lib row, so a line with one is drawn smaller, enough for
-        // a one-row line and its ad-lib row to fit; a line without one keeps its full size.
-        public double AdLibZoom(LyricText line) => Lines > 3 && line is { Main.Length: > 0, AdLib.Length: > 0 } ? 1 / (1 + AdLibSize) : 1;
+        // The layouts of the lines around it, with the most rows their text wraps to. Past five lines, a third layout would
+        // take a slide past the update limit: they are cut after two rows. Their sizes stay close, so the lines look alike.
+        public (string Key, double Size, int Rows)[] Around
+        {
+            get
+            {
+                if (Lines == 3)
+                {
+                    return [("l1", Fit(0.11, 2, 1), 2), ("m", Fit(0.085, 3, 1), 3), ("s", Fit(0.065, 4, 1), 4)];
+                }
+
+                const double height = 1 / 0.75;
+                var two = Fit(0.085, 2, height);
+                (string, double, int)[] layouts = [("l1", OneRow(Fit(0.085, 1, height), two, 1.35), 1), ("l2", two, 2)];
+                return Lines > 5 ? layouts : [.. layouts, ("m", Fit(0.085, 3, height), 3), ("s", Fit(0.065, 4, height), 4)];
+            }
+        }
+
+        // Past three lines an ad-lib row may not fit under the line, so a line with one is drawn smaller, only as much as
+        // its height needs; a line without one keeps its full size.
+        public double AdLibZoom(LyricText line, int slot) =>
+            Lines == 3 || line is not { Main.Length: > 0, AdLib.Length: > 0 } ? 1
+            : slot != 0 ? 1 / (1 + AdLibSize)
+            : Current.Min(l => Math.Min(1, Largest(l.Rows + AdLibSize, Big) / l.Size));
 
         // An even count shows one more line above: the current line sits half a step below the middle.
         public int Above => Lines / 2;
@@ -780,7 +828,6 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         "right" => UiComponentAlignments.End,
         _ => UiComponentAlignments.Center,
     };
-
 
     // The background sits on a root stack because only there does "transparent" also hide the tile's own face.
     // A change of the stored settings reopens the session, so reading them once is enough.
@@ -858,6 +905,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         ],
     };
 
+    // Four decimals are far below a pixel; a full fraction is 17 digits, and one travels for every word and line in each
+    // update, which must stay under the size limit.
+    private static double Short(double value) => Math.Round(value, 4);
+
     private static double Ease(double t) => t * t * (3 - (2 * t));
 
     // The plugin's own mark (the same as Assets/icon.svg): three lyric lines on a dark tile, the middle one lit.
@@ -926,13 +977,27 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             ? (UiComponentTextRoles.Primary, look.Primary)
             : (UiComponentTextRoles.Secondary, look.Secondary);
 
+        // Worked out again only when the line changes, not each frame.
+        LyricText? zoomedFor = null;
+        double zoomed = 1;
+        double LineZoom()
+        {
+            var line = text(frame());
+            if (!ReferenceEquals(line, zoomedFor))
+            {
+                (zoomedFor, zoomed) = (line, look.AdLibZoom(line, slot));
+            }
+
+            return zoomed;
+        }
+
         return new UiTransform
         {
             Key = key,
             // Every line also lifts away while the logo takes its place.
-            OffsetY = UiValue.From(() => ((Offset() + (look.Lines % 2 == 0 ? 0.5 : 0)) * look.Step) - (look.Still ? 0 : 0.15 * Ease(frame().Logo))),
-            // Neighbours at 75% size: the current line stands out by size as well as colour.
-            Zoom = UiValue.From(() => (1 - (0.25 * Math.Min(1, Math.Abs(Offset())))) * look.AdLibZoom(text(frame()))),
+            OffsetY = UiValue.From(() => Short(look.Position(Offset()) + look.Middle - (look.Still ? 0 : 0.15 * Ease(frame().Logo)))),
+            // The current line stands out by size as well as colour.
+            Zoom = UiValue.From(() => Short(look.Zoom(slot, Math.Abs(Offset())) * LineZoom())),
             // Lyrics lined up on one side shrink towards that side, so the lines keep one edge.
             OriginX = look.Align == UiComponentAlignments.Start ? UiValue.Of(0.0)
                 : look.Align == UiComponentAlignments.End ? UiValue.Of(1.0) : UiValue.None<double>(),
@@ -952,14 +1017,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         // A line drawn word by word cannot wrap, so it is split into rows: one row at the large size first.
                         // Rows are split evenly, so a size gets its two-row layout before three rows: three rows of a
                         // line that fits in two left a word alone in the middle and pushed into the next line.
-                        // The other lines are never drawn word by word, and without rows l2 and m2 draw what l1 and m
-                        // do, so they get three layouts and no rows. Past five lines, each slide would send their text
-                        // three times past the update limit: they get one layout of two rows, cut after that.
+                        // The other lines are never drawn word by word, so their text wraps by itself, without rows.
                         Children = slot == 0
                             ? [.. look.Current.Select(l => Text(l.Key, l.Size, l.Rows, l.Rows))]
-                            : look.Lines > 5
-                                ? [Text("l2", look.Size(0.11, 2), 2, 0)]
-                                : [Text("l1", look.Size(0.11, 2), 2, 0), Text("m", look.Size(0.085, 3), 3, 0), Text("s", look.Size(0.065, 4), 4, 0)],
+                            : [.. look.Around.Select(l => Text(l.Key, l.Size, l.Rows, 0))],
                     },
                 },
             ],
@@ -990,7 +1051,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = "hm",
                     Condition = () => text(frame()).Main.Length > 0 && !ByWord(),
-                    Content = () => Run("mn", t => t.Main, fontSize, maxLines, mainRole, mainColour),
+                    Content = () => Run("m", t => t.Main, fontSize, maxLines, mainRole, mainColour),
                 },
                 // The rows sit straight in this stack, with no stack of their own, to keep the tree shallow.
                 .. Enumerable.Range(0, rows).Select(row => new UiWhen
@@ -1003,7 +1064,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = "ha",
                     Condition = () => text(frame()).AdLib.Length > 0 && !Alone() && !AdLibByWord(),
-                    Content = () => Run("ad", t => t.AdLib, fontSize * AdLibSize, 2, UiComponentTextRoles.Secondary, look.Secondary),
+                    Content = () => Run("a", t => t.AdLib, fontSize * AdLibSize, 2, UiComponentTextRoles.Secondary, look.Secondary),
                 },
                 // Ad-libs are short: two rows at most, and only when one row would be wider than the line above.
                 .. Enumerable.Range(0, Math.Min(rows, 2)).Select(row => new UiWhen
@@ -1018,7 +1079,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = "hl",
                     Condition = () => Alone() && !AdLibByWord(),
-                    Content = () => Run("al", t => t.AdLib, fontSize, maxLines, mainRole, mainColour),
+                    Content = () => Run("l", t => t.AdLib, fontSize, maxLines, mainRole, mainColour),
                 },
                 .. Enumerable.Range(0, rows).Select(row => new UiWhen
                 {
@@ -1081,19 +1142,19 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 // Bottoms in line, so a growing word rises. The row keeps the height of a resting word, so rows sit as close
                 // as wrapped lines do and never move; a growing word reaches up over the row's top for a moment.
                 Align = UiComponentAlignments.End,
-                MainSize = fontSize * 1.15,
+                MainSize = Short(fontSize * 1.15),
                 // Chinese and Japanese put no space between words, so their characters sit side by side.
-                Gap = UiSize.From(() => UiLength.OfBasis(Items().Any(w => Lyrics.IsCjk(w.Text[0])) ? 0 : fontSize * 0.3)),
+                Gap = UiSize.From(() => UiLength.OfBasis(Items().Any(w => Lyrics.IsCjk(w.Text[0])) ? 0 : Short(fontSize * 0.3))),
                 Children =
                 [
-                    .. look.Align == UiComponentAlignments.Start ? [] : new[] { SpareRun("sa") },
+                    .. look.Align == UiComponentAlignments.Start ? [] : new[] { SpareRun("y") },
                     .. Enumerable.Range(0, Lyrics.MaxWordsByWord).Select(slot => new UiWhen
                     {
                         Key = $"s{slot}",
                         Condition = () => slot < Items().Count,
                         Content = () => Word($"g{slot}", () => Items()[slot], fontSize, Scale),
                     }),
-                    .. look.Align == UiComponentAlignments.End ? [] : new[] { SpareRun("sb") },
+                    .. look.Align == UiComponentAlignments.End ? [] : new[] { SpareRun("z") },
                 ],
             };
 
@@ -1109,7 +1170,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         // A when's key is not part of its content's id, so the side goes here.
                         Key = key + "x",
                         Text = UiText.From(Longest),
-                        Size = UiSize.From(() => UiLength.OfBasis(fontSize * share * Spare())),
+                        Size = UiSize.From(() => UiLength.OfBasis(Short(fontSize * share * Spare()))),
                         Weight = UiComponentTextWeights.Bold,
                         FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),
                         Color = UiValue.Of("#00000000"),
@@ -1132,7 +1193,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 // A when's key is not part of its content's id, so the slot number goes here.
                 Key = key,
                 Text = UiText.From(() => word().Text),
-                Size = UiSize.From(() => UiLength.OfBasis(fontSize * (1 + (WordGrowth * Growth(word()) * scale())))),
+                Size = UiSize.From(() => UiLength.OfBasis(Short(fontSize * (1 + (WordGrowth * Growth(word()) * scale()))))),
                 Weight = UiComponentTextWeights.Bold,
                 FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),
                 // Words still to come use the colour of the lines around, which keeps the contrast minimum.
@@ -1152,7 +1213,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         {
             Key = runKey,
             Text = UiText.From(() => part(text(frame()))),
-            Size = fontSize,
+            Size = Short(fontSize),
             // Bold: the deck is read at a glance from arm's length, where regular weight thins out (see DESIGN.md, Type).
             Weight = UiComponentTextWeights.Bold,
             FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),

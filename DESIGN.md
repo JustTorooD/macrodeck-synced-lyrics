@@ -60,7 +60,8 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 ## Motion (dial 2: transitions, no choreography)
 
 - A new line slides up one slot in 0.6 s with an ease-out curve, starting 0.25 s before its time so it has
-  mostly settled when it is sung, as in Spotify's own lyrics; neighbours shrink to 75%. This is the requested
+  mostly settled when it is sung, as in Spotify's own lyrics; neighbours shrink to 75%, and past three lines the current line
+  grows from half its size, so it never reaches into them on its way. This is the requested
   Spotify-like movement, and it shows which line is new.
 - When nothing plays, the lyrics fade and lift away while the logo fades in, zooms from 55% and turns upright
   from 25 degrees. Requested ("transition animated to the spotify logo", later changed to our own mark for the brand reason under Colour); the turn makes the change of state
@@ -87,14 +88,18 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 
 - At least 2 columns wide; a narrower tile says so instead of squeezing the lyrics. Requested ("2 spaces").
 - Lines sit 0.32 of the tile's height apart: three lines with room for a two-line wrap each.
-- Lines shown (3 to 9) and line spacing divide the same height: the step is 0.96 of the tile over the count, times the
-  spacing. Each layout's size is capped so its rows, at 1.2 times the size each, fit in one step: a short line keeps
-  the three-line size up to seven lines, and only a line wrapping onto more rows shrinks; ported from a contributor's
-  build where long lines ran into each other at seven lines. Scaling every size by three over the count kept room for
-  a two-row wrap at the large size on every line and made seven lines too small to read ("the fonts seem really small").
-  Where that cap makes both two-row sizes the same, the current line tries one row at a size between the one-row and
-  two-row ones instead, and its rows may fill 1.25 steps, since the lines around it are drawn at 75%: at seven lines and
-  70% spacing a line too wide for one row dropped to half the size of the line before it, which read as the zoom failing.
-  Past three lines a line with an ad-lib is zoomed to 1/1.65, so a one-row line and its ad-lib row still fit. An even
-  count shows the extra line above. Past five lines, the lines around the current one keep one layout of two rows:
-  their text in three layouts would take a slide past Macro Deck's 64 KB update limit.
+- Past three lines the current line gets twice the height of each other line, and together they fill 0.96 of the tile.
+  Giving every line the same height made seven lines at font size 21 draw the same small text as 14 ("smaller than they
+  should be at 21 font size"), and room for a two-row wrap on every line made them too small to read ("the fonts seem
+  really small"). A short line keeps the three-line size with any count.
+- Each layout's size is capped so its rows fit in the line's height. Line spacing moves the lines and leaves one-row text
+  alone: closer lines first use up the fifth of a row around the letters. Rows inside a wrapped line keep theirs, so a
+  wrapped line shrinks by a ninth at most. Below 85% the lines would touch, so the field stops there, and a widget saved
+  with less is shown at 85%.
+- Where the cap makes both two-row sizes the same, the current line tries one row at a size between the one-row and
+  two-row ones instead: a line too wide for one row once dropped to half the size of the line before it, which read as
+  the zoom failing. A line with an ad-lib is zoomed down only as much as the ad-lib's row needs.
+- The lines around the current one try one row first, at most 1.35 times larger than their two rows so they look alike.
+  Past five lines they get only those two layouts, cut after two rows: more would take a slide past Macro Deck's 64 KB
+  update limit. An even count shows the extra line above.
+- Sizes and positions are sent with four decimals, far below a pixel: full fractions took a slide past the same limit.
