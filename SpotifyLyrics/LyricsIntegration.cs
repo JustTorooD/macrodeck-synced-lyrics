@@ -81,7 +81,7 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private const string FlowsKey = "flows";
 
     private static readonly LyricsFrame Sample = new(
-        LyricText.Empty, new("Previous line", ""), new("Current line", "ad-lib"), new("Next line", ""), 1);
+        LyricText.Empty, new("Previous line", ""), new("Current line", "ad-lib"), new("Next line", ""));
 
     private readonly ILogger _logger;
     private readonly LyricsSources _lyrics;
@@ -612,7 +612,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         ]),
                         Binding = Bind.To(animation),
                     },
-                    // A plugin cannot read the device's own reduced-motion setting, so the widget offers its own.
+                    // The client follows the device's own reduced-motion setting for its transitions, but a plugin cannot read it, and
+                    // the words' growth is the plugin's own.
                     new UiBooleanInput
                     {
                         Key = ReduceMotionKey,
@@ -727,10 +728,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     /// How the tile draws its text and motion. Null colours mean the theme's own text roles, which stay readable on
     /// the tile's own face. Shadow is for a background whose colour is unknown; Still turns the slides and turns off.
     /// ByWord draws a word-timed line word by word; Font is Macro Deck's font id, null for the theme's.
-    /// Scale and Align come from the font size and text align fields.
+    /// Scale and Align come from the font size and text align fields. Fades is off for Light, which swaps the logo at once.
     /// </summary>
     private sealed record Look(string? Primary, string? Secondary, bool Shadow, bool Still, bool ByWord, string? Font,
-        double Scale = 1, string Align = UiComponentAlignments.Center, int Lines = 3, double Spacing = 1)
+        double Scale = 1, string Align = UiComponentAlignments.Center, int Lines = 3, double Spacing = 1, bool Fades = true)
     {
         // Past three lines the current line gets twice the height of the others, so it can be large, or wrap, without
         // touching them. All the heights together fill 0.96 of the tile.
@@ -849,7 +850,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
             Scale: ScaleFor(appearance.FontSize),
             Align: AlignFor(appearance.TextAlign),
             Lines: ReadVisibleLines(data),
-            Spacing: ReadLineSpacing(data));
+            Spacing: ReadLineSpacing(data),
+            Fades: Animations.Read(ReadString(data, AnimationKey)) != Animations.Light);
         // Keys along the lyrics are one or two letters: every update names a node by its whole path of keys, and a line
         // drawn word by word has a node for each word in each of its five layouts.
         var root = Root(surface, frame, look) with { Fill = true };
@@ -909,7 +911,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // update, which must stay under the size limit.
     private static double Short(double value) => Math.Round(value, 4);
 
-    private static double Ease(double t) => t * t * (3 - (2 * t));
+    // The client draws the way to each new value at its own frame rate, and leaves it out when the device asks for
+    // reduced motion.
+    private static readonly UiTransition Slide = UiTransition.Of(TimeSpan.FromSeconds(Lyrics.SlideSeconds), UiComponentEasings.EaseOut);
+    private static readonly UiTransition LogoChange = UiTransition.Of(TimeSpan.FromSeconds(Lyrics.SlideSeconds), UiComponentEasings.EaseInOut);
 
     // The plugin's own mark (the same as Assets/icon.svg): three lyric lines on a dark tile, the middle one lit.
     // Our own art, because Spotify's logo may not be redrawn, zoomed or turned. Drawn as shapes so nothing is uploaded.
@@ -917,9 +922,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     private static UiTransform Logo(Func<LyricsFrame> frame, Look look) => new()
     {
         Key = "logo",
-        Zoom = UiValue.From(() => look.Still ? 1 : 0.55 + (0.45 * Ease(frame().Logo))),
+        Zoom = UiValue.From(() => look.Still || frame().Logo ? 1 : 0.55),
         // The turn upright makes "nothing is playing" read as a change of state, not a cut (see DESIGN.md, Motion).
-        Rotation = UiValue.From(() => look.Still ? 0 : -25 * (1 - Ease(frame().Logo))),
+        Rotation = UiValue.From(() => look.Still || frame().Logo ? 0.0 : -25),
+        Transition = look.Still ? UiValue.None<UiTransition>() : UiValue.Of(LogoChange),
         // Zoom and turn around the middle; clients do not agree on a default pivot.
         OriginX = UiValue.Of(0.5),
         OriginY = UiValue.Of(0.5),
@@ -936,9 +942,10 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     new UiModifier
                     {
                         Key = "logoFade",
-                        Opacity = UiValue.From(() => Ease(frame().Logo)),
+                        Opacity = UiValue.From(() => frame().Logo ? 1.0 : 0),
+                        Transition = look.Fades ? UiValue.Of(LogoChange) : UiValue.None<UiTransition>(),
                         // The logo is how the widget says nothing is playing, so screen readers are told that while it shows.
-                        AccessibilityLabel = UiText.Optional(() => frame().Logo >= 0.5 ? UiText.Of("Nothing is playing on Spotify") : UiText.None()),
+                        AccessibilityLabel = UiText.Optional(() => frame().Logo ? UiText.Of("Nothing is playing on Spotify") : UiText.None()),
                         Frame = UiValue.Of(new UiFrame { Width = UiLength.OfBasis(0.62), Height = UiLength.OfBasis(0.62), AspectRatio = 1 }),
                         Child = new UiLayer
                         {
@@ -972,10 +979,16 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
     // strength, so the hierarchy never rests on fading text below the contrast minimum.
     private static UiTransform Line(UiSurface surface, Look look, string key, int slot, Func<LyricsFrame> frame, Func<LyricsFrame, LyricText> text)
     {
-        double Offset() => look.Still ? slot : slot + 1 - frame().Progress;
+        double Offset() => !look.Still && frame().Arriving ? slot + 1 : slot;
+
+        // None while the line is put one slot low: it must be there at once, or it would slide down first.
+        UiValue<UiTransition> Motion() => !look.Still && frame().Arriving ? UiValue.None<UiTransition>() : UiValue.Of(Slide);
+
         var (mainRole, mainColour) = slot == 0
             ? (UiComponentTextRoles.Primary, look.Primary)
             : (UiComponentTextRoles.Secondary, look.Secondary);
+
+        double Strength(double offset) => Fade(Math.Abs(offset), slot < 0 ? look.Above : look.Below);
 
         // Worked out again only when the line changes, not each frame.
         LyricText? zoomedFor = null;
@@ -995,7 +1008,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
         {
             Key = key,
             // Every line also lifts away while the logo takes its place.
-            OffsetY = UiValue.From(() => Short(look.Position(Offset()) + look.Middle - (look.Still ? 0 : 0.15 * Ease(frame().Logo)))),
+            OffsetY = UiValue.From(() => Short(look.Position(Offset()) + look.Middle - (!look.Still && frame().Logo ? 0.15 : 0))),
+            Transition = look.Still ? UiValue.None<UiTransition>() : UiValue.Optional(Motion),
             // The current line stands out by size as well as colour.
             Zoom = UiValue.From(() => Short(look.Zoom(slot, Math.Abs(Offset())) * LineZoom())),
             // Lyrics lined up on one side shrink towards that side, so the lines keep one edge.
@@ -1007,7 +1021,11 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 {
                     Key = "f",
                     // And fades away with the lift.
-                    Opacity = UiValue.From(() => Fade(Math.Abs(Offset()), slot < 0 ? look.Above : look.Below) * (1 - Ease(frame().Logo))),
+                    Opacity = UiValue.From(() => Strength(Offset()) * (frame().Logo ? 0 : 1)),
+                    // Only the lines at the edges change strength as they jump; for the others, switching the transition
+                    // off and on would only fill the update.
+                    Transition = !look.Fades ? UiValue.None<UiTransition>()
+                        : Strength(slot) == Strength(slot + 1) ? UiValue.Of(Slide) : UiValue.Optional(Motion),
                     // Wrapped text does not shrink, so the first layout that needs no ellipsis is drawn.
                     Child = new UiFirstFit
                     {
@@ -1132,6 +1150,8 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                 return Math.Max(0.001, WordGrowth * (SpareWords - (grown * GrowthScale(grown))));
             }
 
+            // Words say neither that they stay on one line nor how many lines they take: that is what text does anyway, and
+            // a hundred of them travel with a new line.
             // Node ids are capped at 128 characters and a word sits deep in the tree, so its keys are one or two letters.
             return new UiStack
             {
@@ -1174,8 +1194,6 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                         Weight = UiComponentTextWeights.Bold,
                         FontFace = look.Font is { } face ? UiValue.Of(face) : UiValue.None<string>(),
                         Color = UiValue.Of("#00000000"),
-                        MaxLines = 1,
-                        Wrap = UiValue.Of(false),
                     },
                 };
             }
@@ -1204,8 +1222,6 @@ public sealed class LyricsIntegration : IPluginIntegration, IWidgetTypeProvider,
                     ? UiValue.From(() => Sung() ? primary : look.Secondary!)
                     : UiValue.None<string>(),
                 Shadow = look.Shadow ? UiValue.Of(true) : UiValue.None<bool>(),
-                MaxLines = 1,
-                Wrap = UiValue.Of(false),
             };
         }
 

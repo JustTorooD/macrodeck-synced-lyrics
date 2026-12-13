@@ -17,4 +17,4 @@ jobs:
       # No build-per-platform: one Linux runner builds both platforms of macrodeck-build.json, the Windows one
       # through EnableWindowsTargeting in the csproj.
       # Pinned to the SDK version: the default picked 3.0.0-beta.11, which the Platform refuses.
-      cli-version: '3.1.0'
+      cli-version: '27.1.0-beta.3'

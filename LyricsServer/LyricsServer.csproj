@@ -24,6 +24,6 @@
 
     <!-- LyricsCache's storage interface; the server keeps its own files instead. -->
     <ItemGroup>
-        <PackageReference Include="MacroDeck.Sdk" Version="3.1.0" />
+        <PackageReference Include="MacroDeck.Sdk" Version="27.1.0-beta.3" />
     </ItemGroup>
 </Project>

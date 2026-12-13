@@ -27,13 +27,14 @@ public sealed record LyricsUpload(string Title, string Artist, double Duration, 
 public sealed record LyricsCandidate(string Source, IReadOnlyList<LyricLine> Lines, int Votes = 1);
 
 /// <summary>
-/// The lines around the current one, how far the slide to it has come (0 to 1),
-/// how far the Spotify logo has replaced the lines (0 lyrics, 1 logo), and the song's position while the current
+/// The lines around the current one, whether the current line has just changed and still sits one slot low,
+/// whether the logo has replaced the lines, and the song's position while the current
 /// line's words are being sung (-1 once they all have been, or when the line has no word timing).
 /// </summary>
-public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricText Current, LyricText Next, double Progress, double Logo = 0, double Clock = -1)
+public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricText Current, LyricText Next, bool Arriving = false, bool Logo = false, double Clock = -1)
 {
-    public const double LogoSeconds = 0.6;
+    /// <summary>The current line's number, or -1 for the intro and messages: the same words can come twice in a row.</summary>
+    public int Line { get; init; } = -1;
 
     // The lines further out, for a widget showing more than three: named, so two frames still compare by value.
     public LyricText Back5 { get; init; } = LyricText.Empty;
@@ -50,14 +51,7 @@ public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricTe
         1 => Next, 2 => Ahead2, 3 => Ahead3, 4 => Ahead4, _ => LyricText.Empty,
     };
 
-    /// <summary>Moves the logo amount toward its target by the time that has passed.</summary>
-    public static double StepLogo(double logo, bool playing, TimeSpan elapsed)
-    {
-        var step = elapsed.TotalSeconds / LogoSeconds;
-        return playing ? Math.Max(0, logo - step) : Math.Min(1, logo + step);
-    }
-
-    public static LyricsFrame Message(string text) => new(LyricText.Empty, LyricText.Empty, new(text, ""), LyricText.Empty, 1);
+    public static LyricsFrame Message(string text) => new(LyricText.Empty, LyricText.Empty, new(text, ""), LyricText.Empty);
 
     /// <summary>
     /// The frame with nothing moving: the line already in place, and the clock at the start of the last word lit, so
@@ -65,7 +59,7 @@ public sealed record LyricsFrame(LyricText Outgoing, LyricText Previous, LyricTe
     /// </summary>
     public LyricsFrame Still() => this with
     {
-        Progress = 1,
+        Arriving = false,
         Clock = Clock < 0 ? Clock : (Current.Words ?? []).Concat(Current.AdLibWords ?? []).Select(w => w.Start).Where(s => s <= Clock).DefaultIfEmpty(0).Max(),
     };
 }
@@ -823,13 +817,13 @@ public static partial class Lyrics
             index++;
         }
 
-        var t = index < 0 ? 1 : Math.Clamp((lineSeconds - lines[index].Time) / SlideSeconds, 0, 1);
-        var eased = 1 - Math.Pow(1 - t, 3);
+        var arriving = index >= 0 && lineSeconds - lines[index].Time < SlideSeconds;
         // The song's position only while a word of this line is still growing or settling, so a finished line stops sending updates.
         LyricWord[] timed = index >= 0 ? [.. lines[index].Text.Words ?? [], .. lines[index].Text.AdLibWords ?? []] : Array.Empty<LyricWord>();
         var clock = timed.Length > 0 && seconds < timed.Max(w => w.End) + WordSettleSeconds ? seconds : -1;
-        return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), eased, Clock: clock)
+        return new LyricsFrame(At(index - 2), At(index - 1), At(index), At(index + 1), arriving, Clock: clock)
         {
+            Line = index,
             Back5 = At(index - 5), Back4 = At(index - 4), Back3 = At(index - 3),
             Ahead2 = At(index + 2), Ahead3 = At(index + 3), Ahead4 = At(index + 4),
         };

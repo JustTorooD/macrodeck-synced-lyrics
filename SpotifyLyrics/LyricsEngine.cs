@@ -26,8 +26,12 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     private readonly TimeSpan _tick = TimeSpan.FromMilliseconds(animation == Animations.Balanced ? 67 : 36);
     private readonly bool _light = animation == Animations.Light;
     private static readonly TimeSpan IdleTick = TimeSpan.FromMilliseconds(100);
+
+    // A new line is drawn one slot low for this long before it slides: sent closer together, a client can draw both
+    // updates at once, and the line would appear in place.
+    private static readonly TimeSpan ArrivalTime = TimeSpan.FromMilliseconds(70);
     private readonly TimeSpan _retryDelay = retry ?? TimeSpan.FromSeconds(30);
-    private static readonly LyricsFrame NotPlaying = LyricsFrame.Message("") with { Logo = 1 };
+    private static readonly LyricsFrame NotPlaying = LyricsFrame.Message("") with { Logo = true };
 
     // A changed setting closes the widget's old session around when it opens the new one, in either order.
     private static readonly TimeSpan HandOverTime = TimeSpan.FromSeconds(5);
@@ -178,19 +182,13 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
     private async Task FollowAsync(CancellationToken token)
     {
         var logo = Frame.Peek().Logo;
-        var clock = System.Diagnostics.Stopwatch.StartNew();
 
-        // Keeps the logo where the animation has got to, whatever the lines show.
+        // Keeps the logo as it is, whatever the lines show.
         void Show(LyricsFrame frame) => Frame.Value = (_light ? frame.Still() : frame) with { Logo = logo };
-
-        // Light swaps the logo and the lyrics at once instead of fading between them.
-        double StepLogo(bool playing, TimeSpan elapsed) => _light ? (playing ? 0 : 1) : LyricsFrame.StepLogo(logo, playing, elapsed);
 
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            var elapsed = clock.Elapsed;
-            clock.Restart();
             var playback = await source.ReadAsync(token);
             if (playback is null)
             {
@@ -200,9 +198,9 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                 variables?.Publish(this, "", "", "", "");
                 // A problem is text to read, so the logo makes way for it; plain silence shows the logo.
                 var problem = source.Problem;
-                logo = StepLogo(playing: problem is not null, elapsed);
+                logo = problem is null;
                 Show(problem is not null ? LyricsFrame.Message(problem) : Frame.Peek());
-                await Task.Delay(logo is > 0 and < 1 ? NextFrame() : TimeSpan.FromSeconds(1), token);
+                await Task.Delay(TimeSpan.FromSeconds(1), token);
                 continue;
             }
 
@@ -273,9 +271,12 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
                 continue;
             }
 
-            logo = StepLogo(playback.Playing, elapsed);
+            logo = !playback.Playing;
             // Equal frames send nothing: the state compares records by value.
-            Show(_lines.Count > 0 ? Lyrics.FrameAt(_lines, playback.Position.TotalSeconds - delay) : Frame.Peek());
+            var last = Frame.Peek();
+            var now = _lines.Count > 0 ? Lyrics.FrameAt(_lines, playback.Position.TotalSeconds - delay) : last;
+            // Arriving for one update only; the next one slides the line, and the client draws the way there.
+            Show(now with { Arriving = now.Arriving && now.Line != last.Line });
             var shown = _lines.Count > 0 ? Frame.Peek() : null;
             variables?.Publish(this, track.Title, track.Artist, Words(shown?.Current), Words(shown?.Next));
 
@@ -286,8 +287,8 @@ public sealed class LyricsEngine(ILogger logger, IPlaybackSource source, LyricsS
             }
 
             // A line being sung word by word keeps its words growing and settling at the full frame rate.
-            var moving = (playback.Playing && (Frame.Peek().Progress < 1 || Frame.Peek().Clock >= 0)) || logo != (playback.Playing ? 0 : 1);
-            await Task.Delay(moving ? NextFrame() : IdleTick, token);
+            var moving = playback.Playing && Frame.Peek().Clock >= 0;
+            await Task.Delay(Frame.Peek().Arriving ? ArrivalTime : moving ? NextFrame() : IdleTick, token);
         }
     }
 

@@ -21,5 +21,5 @@
   "repository": "https://github.com/JustTorooD/macrodeck-synced-lyrics",
   "permissions": ["net:outbound", "process:spawn"],
   "ai": { "interaction": false, "generatedContent": false, "generatedAssets": true },
-  "compatibility": { "macroDeck": ">=3.1.0" }
+  "compatibility": { "macroDeck": ">=27.1.0-beta.3" }
 }

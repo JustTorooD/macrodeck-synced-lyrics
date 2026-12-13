@@ -59,6 +59,10 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
 
 ## Motion (dial 2: transitions, no choreography)
 
+- The client draws the slides and the logo change, at its own frame rate (`UiTransition`, Macro Deck 27.1). A new line takes
+  two updates: one puts it a slot low without a transition, and 70 ms later one gives it its place with a transition. Sent at
+  once they would be drawn together, and the line would appear in place. Before 27.1 every step of a slide was an update
+  of its own, which looked stepped.
 - A new line slides up one slot in 0.6 s with an ease-out curve, starting 0.25 s before its time so it has
   mostly settled when it is sung, as in Spotify's own lyrics; neighbours shrink to 75%, and past three lines the current line
   grows from half its size, so it never reaches into them on its way. This is the requested
@@ -80,9 +84,11 @@ in the style of Spotify's own lyrics view: centred lines that move up as the son
   settled, as if the lyrics marked the break. Requested ("when it goes to instrumental you should unzoom the current
   verse"). Lines timed by their start only have no known end, so they stay current until the next line; the owner chose
   that over guessing an end. 6 s, so the short pauses between sung lines do not flicker.
-- Frames are sent about every 36 ms, under Macro Deck's 30 updates per second. Requested ("smoother").
-- **Reduce motion** in the widget's settings turns off every slide, zoom, turn and word growth; only fades and word colours remain.
-- **Animation** sets how many updates the widget sends: Smooth ticks every 36 ms, just under the 30 a second Macro Deck accepts, Balanced every 67 ms, and Light keeps each frame the same until a word lights up or the line changes, so equal frames send nothing. Light also turns the motion off, as Reduce motion does, and swaps the logo without fading.
+- Only words being sung still send a frame about every 36 ms, under Macro Deck's 30 updates per second, because a
+  transition does not cover text size. Requested ("smoother").
+- **Reduce motion** in the widget's settings turns off every slide, zoom, turn and word growth; only fades and word colours remain. The client leaves out its own
+  transitions when the device asks for reduced motion, but it cannot tell the plugin, so word growth needs this setting.
+- **Animation** sets how many updates the widget sends while words are sung: Smooth ticks every 36 ms, just under the 30 a second Macro Deck accepts, Balanced every 67 ms, and Light keeps each frame the same until a word lights up or the line changes, so equal frames send nothing. Light also turns the motion off, as Reduce motion does, and swaps the logo without fading.
 
 ## Layout (rhythm 1: one fixed composition)
 

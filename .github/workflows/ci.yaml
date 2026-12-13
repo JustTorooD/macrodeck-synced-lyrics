@@ -42,7 +42,7 @@ jobs:
         run: dotnet build SpotifyLyrics/SpotifyLyrics.csproj -c Release -r linux-x64 --self-contained false -warnaserror
 
       - name: Install the plugin CLI
-        run: dotnet tool install --global MacroDeck.Plugin.Cli --version 3.1.0
+        run: dotnet tool install --global MacroDeck.Plugin.Cli --version 27.1.0-beta.3
 
       - name: Conformance
         run: macrodeck-plugin test --project SpotifyLyrics --required-only
@@ -61,7 +61,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Install the plugin CLI
-        run: dotnet tool install --global MacroDeck.Plugin.Cli --version 3.1.0
+        run: dotnet tool install --global MacroDeck.Plugin.Cli --version 27.1.0-beta.3
 
       - name: Build the package
         run: macrodeck-plugin build --source SpotifyLyrics --output ./artifacts

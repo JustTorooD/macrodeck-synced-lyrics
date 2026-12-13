@@ -31,11 +31,12 @@ public sealed class Checks
         var l = Lyrics.Parse("[ar:X]\n[00:10.50]one (hey)\r\n[00:20.00][01:05.25]two\n[00:30.00]\nplain");
         Eq(l.Count, 4);
         Eq(l[2].Text, T(Lyrics.Instrumental));
-        static LyricsFrame Near(LyricsFrame f) => f with { Back5 = LyricText.Empty, Back4 = LyricText.Empty, Back3 = LyricText.Empty, Ahead2 = LyricText.Empty, Ahead3 = LyricText.Empty, Ahead4 = LyricText.Empty };
-        Eq(Near(Lyrics.FrameAt(l, 0)), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), 1));
-        Eq(Near(Lyrics.FrameAt(l, 15)), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two"), 1));
+        static LyricsFrame Near(LyricsFrame f) => f with { Line = -1, Back5 = LyricText.Empty, Back4 = LyricText.Empty, Back3 = LyricText.Empty, Ahead2 = LyricText.Empty, Ahead3 = LyricText.Empty, Ahead4 = LyricText.Empty };
+        Eq(Near(Lyrics.FrameAt(l, 0)), new LyricsFrame(LyricText.Empty, LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey")));
+        Eq(Near(Lyrics.FrameAt(l, 15)), new LyricsFrame(LyricText.Empty, T(Lyrics.Instrumental), new("one", "hey"), T("two")));
         // A line slides in just before its time; its words still light at their own times.
-        Eq(Lyrics.FrameAt(l, 20 - Lyrics.LineLeadSeconds).Progress, 0.0);
+        Eq(Lyrics.FrameAt(l, 20 - Lyrics.LineLeadSeconds).Arriving, true);
+        Eq(Lyrics.FrameAt(l, 20 - Lyrics.LineLeadSeconds + Lyrics.SlideSeconds + 0.01).Arriving, false);
         Eq(Lyrics.FrameAt(l, 19.7).Current, new("one", "hey"));
         Eq(Lyrics.FrameAt(l, 19.8).Current, T("two"));
         Eq(Lyrics.FrameAt([new(0, T("a")), new(1, new LyricText("b", "", [new LyricWord(1, 1.5, "b")]))], 0.9).Clock, 0.9);
@@ -78,8 +79,8 @@ public sealed class Checks
         Eq(Animations.Read("fast"), Animations.Smooth);
         Eq(Animations.Read(Animations.Light), Animations.Light);
         var timedLine = new LyricText("red blue green", "", [new(1, 2, "red"), new(2, 3, "blue"), new(3, 4, "green")]);
-        var sliding = new LyricsFrame(LyricText.Empty, LyricText.Empty, timedLine, LyricText.Empty, 0.4, Clock: 2.1);
-        Eq(sliding.Still(), sliding with { Progress = 1, Clock = 2 });
+        var sliding = new LyricsFrame(LyricText.Empty, LyricText.Empty, timedLine, LyricText.Empty, true, Clock: 2.1);
+        Eq(sliding.Still(), sliding with { Arriving = false, Clock = 2 });
         Eq((sliding with { Clock = 2.9 }).Still(), sliding.Still());
         Eq((sliding with { Clock = 0.5 }).Still().Clock, 0.0);
         Eq((sliding with { Clock = -1 }).Still().Clock, -1.0);
@@ -233,11 +234,6 @@ public sealed class Checks
         Eq(Lyrics.ReadableText("transparent"), null);  // unknown colour behind: the widget adds a text shadow instead
         Eq(Lyrics.ReadableText("#ffffff40"), null);    // mostly see-through
         Eq(Lyrics.Contrast("#ffffff", "#000000") > 20.9, true);
-
-        // The logo moves toward its target by the time that passed.
-        Eq(LyricsFrame.StepLogo(0, false, TimeSpan.FromSeconds(0.3)), 0.5);
-        Eq(LyricsFrame.StepLogo(0.9, false, TimeSpan.FromSeconds(1)), 1.0);
-        Eq(LyricsFrame.StepLogo(0.1, true, TimeSpan.FromSeconds(1)), 0.0);
 
         // Word timing: syllables join their word, ad-libs in parentheses are left out, and words must spell the line.
         // The ad-libs get their own words, each parenthesis ending one.
@@ -548,11 +544,65 @@ public sealed class Checks
             var source = new CountingPlayback(new Playback(playing, TimeSpan.FromSeconds(3), isPlaying));
             using var engine = new LyricsEngine(log, source, sources, "auto");
             engine.AddViewer();
-            await Until(() => engine.Frame.Peek() is { Current.Main: "one two" } shown && shown.Logo == (isPlaying ? 0 : 1));
+            await Until(() => engine.Frame.Peek() is { Current.Main: "one two" } shown && shown.Logo != isPlaying);
             var before = source.Reads;
             await Task.Delay(1000);
             engine.RemoveViewer();
             Eq((isPlaying, source.Reads - before > 14), (isPlaying, isPlaying));
+        }
+
+        // A new line is sent one slot low once, then in its place, also when it repeats the line before it. Nothing else is
+        // sent while it slides: the client draws the way.
+        {
+            var log = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+            var storage = new MemoryStorage();
+            var playing = new Track("Slide", "Artist", "", TimeSpan.FromSeconds(100));
+            await new LyricsCache(storage).WriteAsync(playing, "auto", Lyrics.Parse("[00:01.00]same\n[00:05.00]same\n[00:09.00]same\n[00:20.00]end"), DateTimeOffset.Now, default);
+            using var sources = new LyricsSources(log) { Cache = new LyricsCache(storage) };
+            var source = new CountingPlayback(new Playback(playing, TimeSpan.FromSeconds(3), true));
+            using var engine = new LyricsEngine(log, source, sources, "auto");
+            engine.AddViewer();
+            await Until(() => engine.Frame.Peek() is { Line: 0, Logo: false });
+            var sent = new List<(int, bool)>();
+            source.Now = new Playback(playing, TimeSpan.FromSeconds(5), true);
+            var last = engine.Frame.Peek();
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < 600)
+            {
+                if (engine.Frame.Peek() is var shown && !ReferenceEquals(shown, last))
+                {
+                    sent.Add((shown.Line, shown.Arriving));
+                    last = shown;
+                }
+
+                await Task.Delay(1);
+            }
+
+            engine.RemoveViewer();
+            Eq(string.Join(" ", sent), "(1, True) (1, False)");
+        }
+
+        // The jump one slot down carries no transition, or the line would slide down first; the way back up does.
+        // Reduce motion keeps the line in place and only fades, and Light does not even fade.
+        foreach (var (setting, jumps, slides, fades) in new[] { ("", true, true, true), (",\"reduceMotion\":true", false, false, true), (",\"animation\":\"light\"", false, false, false) })
+        {
+            var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+            var surface = System.Text.Json.JsonSerializer.Deserialize<MacroDeck.Ui.Model.Surfaces.UiSurface>(
+                "{\"kind\":\"widget\",\"sessionMode\":\"shared\",\"attributes\":{\"widgetType\":\"x\",\"data\":{\"visibleLines\":3" + setting + "}}}", options)!;
+            var state = new MacroDeck.Ui.Runtime.UiState<LyricsFrame>(new(T("a"), T("b"), T("c"), T("d"), Arriving: true));
+            var tile = typeof(LyricsIntegration).GetMethod("Tile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+                .Invoke(null, [surface, (Func<LyricsFrame>)(() => state.Value)])!;
+            using var view = new MacroDeck.Ui.Runtime.UiView(surface, (MacroDeck.Ui.Dsl.UiElement)tile);
+            string Tree() => System.Text.Json.JsonSerializer.Serialize(view.Tree, options);
+            var arriving = Tree();
+            state.Value = state.Value with { Arriving = false };
+            view.DrainPatches();
+            var placed = Tree();
+            Eq((setting, arriving != placed), (setting, jumps));
+            // Only the fades of the two lines that keep their strength stay on.
+            Eq((setting, arriving.Split("easeOut").Length - 1), (setting, jumps ? 2 : fades ? 4 : 0));
+            Eq((setting, placed.Split("easeOut").Length - 1), (setting, (slides ? 4 : 0) + (fades ? 4 : 0)));
+            Eq((setting, placed.Split("easeInOut").Length - 1), (setting, (slides ? 1 : 0) + (fades ? 1 : 0)));
         }
 
         // Two versions of a song under one name, told apart by their length, each get their own lyrics.
@@ -649,7 +699,7 @@ public sealed class Checks
                 return f with { Back5 = o, Back4 = o, Back3 = o, Ahead2 = o, Ahead3 = o, Ahead4 = o, Outgoing = f.Outgoing.Main.Length > 0 ? f.Outgoing : o };
             }
 
-            var state = new MacroDeck.Ui.Runtime.UiState<LyricsFrame>(Full(new(LyricText.Empty, LyricText.Empty, shorter, longest, 1, Clock: 0.5)));
+            var state = new MacroDeck.Ui.Runtime.UiState<LyricsFrame>(Full(new(LyricText.Empty, LyricText.Empty, shorter, longest, Clock: 0.5)));
             var tile = typeof(LyricsIntegration).GetMethod("Tile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
                 .Invoke(null, [surface, (Func<LyricsFrame>)(() => state.Value)])!;
             using var view = new MacroDeck.Ui.Runtime.UiView(surface, (MacroDeck.Ui.Dsl.UiElement)tile);
@@ -657,9 +707,17 @@ public sealed class Checks
             view.DrainPatches();
             // Then a line that is only an ad-lib, timed word by word, drawn at the line's own size.
             var alone = new LyricText("", aloneLibs, null, Each(aloneLibs, 20));
-            foreach (var frame in new[] { state.Value with { Clock = 1.0 }, new LyricsFrame(LyricText.Empty, shorter, longest, LyricText.Empty, 0.3, Clock: 8.2), new LyricsFrame(shorter, longest, alone, LyricText.Empty, 0.3, Clock: 20.2) })
+            foreach (var frame in new[] { state.Value with { Clock = 1.0 }, new LyricsFrame(LyricText.Empty, shorter, longest, LyricText.Empty, true, Clock: 8.2), new LyricsFrame(shorter, longest, alone, LyricText.Empty, true, Clock: 20.2) })
             {
                 state.Value = Full(frame);
+                Send();
+                // The second update of a new line, which slides it into place.
+                state.Value = state.Value with { Arriving = false };
+                Send();
+            }
+
+            void Send()
+            {
                 foreach (var patch in view.DrainPatches())
                 {
                     Sendable(new { sessionId = "s", patch });
@@ -685,7 +743,7 @@ public sealed class Checks
         // one layout drops to at most 1.55 times smaller text and never to a size already tried, and all lines stay in the tile.
         {
             var type = typeof(LyricsIntegration).GetNestedType("Look", System.Reflection.BindingFlags.NonPublic)!;
-            object Look(int lines, double spacing, int font) => Activator.CreateInstance(type, [null, null, false, false, true, null, font / 14.0, "center", lines, spacing])!;
+            object Look(int lines, double spacing, int font) => Activator.CreateInstance(type, [null, null, false, false, true, null, font / 14.0, "center", lines, spacing, true])!;
             (string Key, double Size, int Rows)[] Layouts(object look, string name) => ((string, double, int)[])type.GetProperty(name)!.GetValue(look)!;
             double Get(object look, string name) => Convert.ToDouble(type.GetProperty(name)!.GetValue(look));
             double Call(object look, string name, params object[] with) => (double)type.GetMethod(name)!.Invoke(look, with)!;
@@ -1076,6 +1134,8 @@ sealed class StandIn(Func<HttpRequestMessage, CancellationToken, Task<HttpRespon
 // A song source that always plays the same song.
 sealed class CountingPlayback(Playback playback) : IPlaybackSource
 {
+    public Playback Now { get; set; } = playback;
+
     public int Reads { get; private set; }
 
     public string? Problem => null;
@@ -1085,7 +1145,7 @@ sealed class CountingPlayback(Playback playback) : IPlaybackSource
     public Task<Playback?> ReadAsync(CancellationToken token)
     {
         Reads++;
-        return Task.FromResult<Playback?>(playback);
+        return Task.FromResult<Playback?>(Now);
     }
 }
 
